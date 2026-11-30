@@ -30,6 +30,9 @@ func Run(cfg config.Config) int {
 
 	ctx := context.Background()
 	colorProfile := terminal.DetectColorProfile(terminal.OSEnv())
+	if cfg.PullRequest != nil {
+		return runPullRequest(ctx, cfg, colorProfile)
+	}
 
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -115,14 +118,39 @@ func runDiff(ctx context.Context, cfg config.Config, boot source.BootstrapResult
 		executor := &commit.Executor{Git: boot.Runner}
 		opts = append(opts, ui.WithCommitProvider(cp), ui.WithCommitExecutor(executor))
 	}
-	m := ui.NewModel(state, opts...)
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	return runModel(state, opts...)
+}
 
+func runPullRequest(ctx context.Context, cfg config.Config, colorProfile terminal.ColorProfile) int {
+	pr := cfg.PullRequest
+	load := func(ctx context.Context) (ui.PatchLoader, []model.FileSummary, error) {
+		raw, err := gitexec.PullRequestDiff(ctx, pr.URL())
+		if err != nil {
+			return nil, nil, err
+		}
+		patches, err := diff.ParsePullRequestDiff(raw)
+		if err != nil {
+			return nil, nil, err
+		}
+		return patches, patches.Files(), nil
+	}
+	patches, files, err := load(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "scry: load %s: %v\n", pr, err)
+		return 128
+	}
+
+	cfg.IgnoreWhitespace = false
+	state := initialDiffState(cfg, model.ResolvedCompare{}, "", files)
+	return runModel(state, ui.WithColorProfile(colorProfile), ui.WithPatchLoader(patches), ui.WithPullRequest(pr.String(), load))
+}
+
+func runModel(state model.AppState, opts ...ui.ModelOption) int {
+	p := tea.NewProgram(ui.NewModel(state, opts...), tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "scry: %v\n", err)
 		return 1
 	}
-
 	return 0
 }
 
@@ -192,14 +220,7 @@ func runDashboard(ctx context.Context, cfg config.Config, boot source.BootstrapR
 	removeRunner := gitexec.NewGitRunner(gitexec.GitRunnerConfig{WorkDir: stableRoot, Timeout: gitexec.RemoveTimeout})
 	remover := &worktreeRemoverImpl{runner: removeRunner}
 	preview := &previewLoaderImpl{}
-	m := ui.NewModel(state, ui.WithColorProfile(colorProfile), ui.WithWorktreeLoader(loader), ui.WithDrillDownProvider(drillDown), ui.WithWorktreeRemover(remover), ui.WithPreviewLoader(preview))
-	p := tea.NewProgram(m, tea.WithAltScreen())
-
-	if _, err := p.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "scry: %v\n", err)
-		return 1
-	}
-	return 0
+	return runModel(state, ui.WithColorProfile(colorProfile), ui.WithWorktreeLoader(loader), ui.WithDrillDownProvider(drillDown), ui.WithWorktreeRemover(remover), ui.WithPreviewLoader(preview))
 }
 
 // worktreeLoaderImpl loads worktree info using gitexec commands.

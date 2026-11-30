@@ -39,6 +39,9 @@ type MetadataLoader interface {
 	ListFiles(ctx context.Context, cmp model.ResolvedCompare) ([]model.FileSummary, error)
 }
 
+// PullRequestLoader returns file metadata and a patch loader for the same diff response.
+type PullRequestLoader func(context.Context) (PatchLoader, []model.FileSummary, error)
+
 // CompareReResolver re-resolves the compare specification against current refs.
 type CompareReResolver interface {
 	Resolve(ctx context.Context, req model.CompareRequest) (model.ResolvedCompare, error)
@@ -66,6 +69,8 @@ type Model struct {
 	State           model.AppState
 	patchLoader     PatchLoader
 	metadataLoader  MetadataLoader
+	loadPullRequest PullRequestLoader
+	pullRequest     string
 	compareResolver CompareReResolver
 	compareRequest  model.CompareRequest
 	patchViewport   *panes.PatchViewport
@@ -164,6 +169,13 @@ func WithMetadataLoader(ml MetadataLoader) ModelOption {
 	return func(m *Model) { m.metadataLoader = ml }
 }
 
+func WithPullRequest(label string, load PullRequestLoader) ModelOption {
+	return func(m *Model) {
+		m.pullRequest = label
+		m.loadPullRequest = load
+	}
+}
+
 // WithCompareResolver sets the resolver used to re-resolve compare refs on refresh.
 func WithCompareResolver(cr CompareReResolver, req model.CompareRequest) ModelOption {
 	return func(m *Model) {
@@ -205,10 +217,11 @@ type PatchLoadedMsg struct {
 
 // MetadataLoadedMsg is sent when an async metadata reload completes.
 type MetadataLoadedMsg struct {
-	Compare *model.ResolvedCompare // non-nil when compare was re-resolved
-	Files   []model.FileSummary
-	Gen     int
-	Err     error
+	Compare     *model.ResolvedCompare // non-nil when compare was re-resolved
+	Files       []model.FileSummary
+	Gen         int
+	Err         error
+	patchLoader PatchLoader // new snapshot for a pull request refresh
 }
 
 // CommitGeneratedMsg is sent when an async commit message generation completes.
@@ -285,6 +298,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.WindowSizeMsg:
+		firstUsableSize := m.width == 0 || m.tooSmall
 		m.width = msg.Width
 		m.height = msg.Height
 		if err := terminal.CheckDimensions(msg.Width, msg.Height); err != nil {
@@ -301,6 +315,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if cmd := m.maybeLoadPreview(); cmd != nil {
 				return m, cmd
 			}
+		}
+		if m.pullRequest != "" && firstUsableSize && !m.tooSmall && len(m.State.Patches) == 0 {
+			return m.loadSelectedPatch()
 		}
 		return m, nil
 
@@ -396,7 +413,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.startRefresh()
 		}
 		// W toggles whitespace ignore from any pane (except help/search/commit).
-		if msg.String() == "W" && !m.showHelp && m.State.FocusPane != model.PaneSearch && m.State.FocusPane != model.PaneCommit {
+		if msg.String() == "W" && m.pullRequest == "" && !m.showHelp && m.State.FocusPane != model.PaneSearch && m.State.FocusPane != model.PaneCommit {
 			return m.toggleWhitespace()
 		}
 		if msg.String() == "L" && !m.showHelp && m.State.FocusPane != model.PaneSearch && m.State.FocusPane != model.PaneCommit {
@@ -404,7 +421,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		// b cycles the compare basis from any diff/dashboard pane (except help/search/commit).
-		if msg.String() == "b" && !m.showHelp && m.State.FocusPane != model.PaneSearch && m.State.FocusPane != model.PaneCommit {
+		if msg.String() == "b" && m.pullRequest == "" && !m.showHelp && m.State.FocusPane != model.PaneSearch && m.State.FocusPane != model.PaneCommit {
 			return m.toggleCompareBasis()
 		}
 		if msg.String() == "s" && !m.showHelp &&
@@ -414,7 +431,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.togglePatchDiffMode()
 			return m, nil
 		}
-		if msg.String() == "o" && !m.showHelp &&
+		if msg.String() == "o" && m.pullRequest == "" && !m.showHelp &&
 			m.State.FocusPane != model.PaneSearch &&
 			m.State.FocusPane != model.PaneCommit &&
 			m.State.FocusPane != model.PaneDashboard {
@@ -433,7 +450,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.showHelp {
 			return m.updateHelp(msg)
 		}
-		if m.State.FocusPane != model.PaneSearch && m.State.FocusPane != model.PaneCommit && m.State.FocusPane != model.PaneDashboard {
+		if m.pullRequest == "" && m.State.FocusPane != model.PaneSearch && m.State.FocusPane != model.PaneCommit && m.State.FocusPane != model.PaneDashboard {
 			switch msg.String() {
 			case "}":
 				return m.moveNoteSelection(1)
@@ -1157,6 +1174,19 @@ func (m Model) handlePatchLoaded(msg PatchLoadedMsg) (tea.Model, tea.Cmd) {
 // optionally re-resolve the compare, and fire an async metadata reload.
 // Patch cache is selectively invalidated when metadata arrives (not blanket-cleared).
 func (m Model) startRefresh() (tea.Model, tea.Cmd) {
+	if load := m.loadPullRequest; load != nil {
+		if m.State.RefreshInFlight {
+			return m, nil
+		}
+		m.State.RefreshInFlight = true
+		m.refreshErr = ""
+		gen := m.State.CacheGeneration
+		return m, tea.Batch(func() tea.Msg {
+			patches, files, err := load(context.Background())
+			return MetadataLoadedMsg{Files: files, Gen: gen, Err: err, patchLoader: patches}
+		}, m.spinner.Tick)
+	}
+
 	review.PrepareRefresh(&m.State)
 	m.refreshErr = ""
 	noteCmd := m.startNoteLoad()
@@ -1281,11 +1311,18 @@ func (m Model) handleMetadataLoaded(msg MetadataLoadedMsg) (tea.Model, tea.Cmd) 
 		m.savedSearchQuery = m.State.SearchQuery
 	}
 
+	if msg.patchLoader != nil {
+		// A new PR diff can replace hunks while leaving file stats unchanged.
+		m.patchLoader = msg.patchLoader
+		review.BumpGeneration(&m.State)
+		review.ClearPatches(&m.State)
+	}
 	// Track per-file freshness before updating the file list.
 	review.UpdateFileChangeGen(&m.State, m.State.Files, msg.Files)
 
-	// Selectively invalidate cache: preserve unchanged files, evict changed/removed.
-	review.SelectiveInvalidate(&m.State, m.State.Files, msg.Files)
+	if msg.patchLoader == nil {
+		review.SelectiveInvalidate(&m.State, m.State.Files, msg.Files)
+	}
 
 	var selectedPath string
 	if m.State.SelectedFile >= 0 && m.State.SelectedFile < len(m.State.Files) {
@@ -1330,7 +1367,7 @@ func (m *Model) applyPatchResult(ps model.PatchLoadState) {
 
 		summary, _ := m.selectedPatchSummary()
 
-		if fb := buildFallback(summary, ps.Err); fb != "" {
+		if fb := m.buildFallback(summary, ps.Err); fb != "" {
 			m.patchFallback = fb
 			m.patchErr = ""
 			return
@@ -1389,7 +1426,7 @@ func isSentinelError(err error) bool {
 // buildFallback returns a user-facing fallback message for sentinel errors,
 // or "" if the error is not a sentinel. Uses the FileSummary from the metadata
 // pipeline (not from PatchService) for full status/path info.
-func buildFallback(summary model.FileSummary, err error) string {
+func (m Model) buildFallback(summary model.FileSummary, err error) string {
 	if err == nil {
 		return ""
 	}
@@ -1407,12 +1444,16 @@ func buildFallback(summary model.FileSummary, err error) string {
 	case errors.Is(err, model.ErrSubmodule):
 		return fmt.Sprintf("Submodule change\n\n%s\n%s", pathLine, statusLine)
 	case errors.Is(err, model.ErrOversized):
+		message := "Patch too large to display"
 		var oe *diff.OversizedError
 		if errors.As(err, &oe) {
-			return fmt.Sprintf("Patch too large to display (%d lines, %d bytes).\nUse `git diff -- %s` to view.\n\n%s\n%s",
-				oe.Lines, oe.Bytes, path, pathLine, statusLine)
+			message += fmt.Sprintf(" (%d lines, %d bytes)", oe.Lines, oe.Bytes)
 		}
-		return fmt.Sprintf("Patch too large to display.\nUse `git diff -- %s` to view.\n\n%s\n%s", path, pathLine, statusLine)
+		message += "."
+		if m.pullRequest == "" {
+			message += fmt.Sprintf("\nUse `git diff -- %s` to view.", path)
+		}
+		return fmt.Sprintf("%s\n\n%s\n%s", message, pathLine, statusLine)
 	default:
 		return ""
 	}
@@ -1917,8 +1958,12 @@ func (m Model) viewHelp() string {
 	} else {
 		help = append(help, "  h/Esc     back to file list")
 	}
+	if m.pullRequest == "" {
+		help = append(help, "  n/p hunk  }/{ note navigation")
+	} else {
+		help = append(help, "  n/p       next/previous hunk")
+	}
 	help = append(help,
-		"  n/p hunk  }/{ note navigation",
 		"  gg/G      jump to top/bottom",
 		"  ctrl+d/u · ctrl+f/b page navigation",
 		"  t         cycle file filter",
@@ -1932,14 +1977,18 @@ func (m Model) viewHelp() string {
 		"",
 		"Actions",
 		"  r         refresh",
-		fmt.Sprintf("  b         cycle diff basis (current: %s)", m.State.CompareBasis.Label()),
-		"  o         open file in nvim",
-		"  W         toggle whitespace ignore",
 		"  Tab       toggle split/modal layout",
-		"  X         discard selected file's changes",
-		"  c/e/R/d   create/edit/resolve/delete note",
-		"  Enter newline · Alt+Enter submit · Ctrl+G editor · Esc cancel composer",
 	)
+	if m.pullRequest == "" {
+		help = append(help,
+			fmt.Sprintf("  b         cycle diff basis (current: %s)", m.State.CompareBasis.Label()),
+			"  o         open file in nvim",
+			"  W         toggle whitespace ignore",
+			"  X         discard selected file's changes",
+			"  c/e/R/d   create/edit/resolve/delete note",
+			"  Enter newline · Alt+Enter submit · Ctrl+G editor · Esc cancel composer",
+		)
+	}
 	if m.State.CommitEnabled {
 		help = append(help, "  c         generate commit message (file list)")
 	}

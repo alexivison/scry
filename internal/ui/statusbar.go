@@ -50,6 +50,9 @@ func (m Model) viewStatusBar() string {
 	if m.noteState.composer != nil {
 		return m.renderBar("Enter newline    Alt+Enter submit    Ctrl+G editor    Esc cancel", statusBarStyle)
 	}
+	if m.pullRequest != "" && m.State.RefreshInFlight {
+		return m.renderBar(m.spinner.View()+" Refreshing "+m.pullRequest+"...", statusBarStyle)
+	}
 	if m.refreshErr != "" {
 		return m.renderErrorBar(m.refreshErr)
 	}
@@ -72,7 +75,9 @@ func (m Model) viewStatusBar() string {
 		segments = append(segments, m.compareSegment(minimal))
 	}
 
-	segments = append(segments, m.basisSegment())
+	if m.pullRequest == "" {
+		segments = append(segments, m.basisSegment())
+	}
 
 	// Segment 2: Mode badges (non-dashboard).
 	if m.State.FocusPane != model.PaneDashboard {
@@ -106,6 +111,9 @@ func (m Model) viewStatusBar() string {
 
 // compareSegment returns the compare context string for the status bar.
 func (m Model) compareSegment(minimal bool) string {
+	if m.pullRequest != "" {
+		return m.pullRequest
+	}
 	if minimal {
 		if m.State.Compare.WorkingTree {
 			return m.State.Compare.BaseRef
@@ -125,6 +133,13 @@ func (m Model) basisSegment() string {
 // modeBadges returns styled mode indicator badges.
 // Active badges are bold/bright; inactive badges are dim.
 func (m Model) modeBadges() string {
+	lStyle := badgeDimStyle
+	if m.State.ShowLineNumbers {
+		lStyle = badgeActiveStyle
+	}
+	if m.pullRequest != "" {
+		return lStyle.Render("L")
+	}
 	wStyle := badgeDimStyle
 	if m.State.IgnoreWhitespace {
 		wStyle = badgeActiveStyle
@@ -132,10 +147,6 @@ func (m Model) modeBadges() string {
 	cStyle := badgeDimStyle
 	if m.State.CommitEnabled {
 		cStyle = badgeActiveStyle
-	}
-	lStyle := badgeDimStyle
-	if m.State.ShowLineNumbers {
-		lStyle = badgeActiveStyle
 	}
 	return wStyle.Render("W") + " " + cStyle.Render("C") + " " + lStyle.Render("L")
 }
