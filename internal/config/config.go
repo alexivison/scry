@@ -12,6 +12,7 @@ import (
 
 // Config is the resolved configuration threaded into app bootstrap.
 type Config struct {
+	PullRequest      *PullRequest
 	BaseRef          string            // --base
 	HeadRef          string            // --head
 	Mode             model.CompareMode // from config file; default: CompareThreeDot
@@ -69,21 +70,30 @@ func Parse(args []string, opts ...ParseOption) (Config, error) {
 	fs.BoolVar(&commit, "commit", false, "enable AI commit message generation")
 	fs.BoolVar(&commitAuto, "commit-auto", false, "skip confirmation and commit immediately (requires --commit)")
 	fs.BoolVar(&noDashboard, "no-dashboard", false, "force diff mode regardless of cwd (overrides smart default)")
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "Usage:")
+		fmt.Fprintln(fs.Output(), "  scry [flags]")
+		fmt.Fprintln(fs.Output(), "  scry <GitHub pull request URL>")
+		fs.PrintDefaults()
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
 	}
 
-	if fs.NArg() > 0 {
-		return Config{}, fmt.Errorf("unexpected argument: %s", fs.Arg(0))
+	pr, err := parsePullRequestArgs(fs.Args())
+	if err != nil {
+		return Config{}, err
+	}
+	if pr != nil && (fs.Changed("base") || fs.Changed("head") || commit || commitAuto) {
+		return Config{}, fmt.Errorf("pull request URLs cannot be combined with --base, --head, --commit, or --commit-auto")
 	}
 
 	if commitAuto && !commit {
 		return Config{}, fmt.Errorf("--commit-auto requires --commit")
 	}
 
-	// Load config files: user then repo.
-	fileConfig, err := loadAndMergeConfigs(o)
+	fileConfig, err := loadAndMergeConfigs(o, pr == nil)
 	if err != nil {
 		return Config{}, err
 	}
@@ -101,6 +111,7 @@ func Parse(args []string, opts ...ParseOption) (Config, error) {
 	}
 
 	return Config{
+		PullRequest:      pr,
 		BaseRef:          base,
 		HeadRef:          head,
 		Mode:             cm,
@@ -135,8 +146,8 @@ func (c Config) ShouldUseDashboard(isLinkedWorktree bool, worktreeCount int) boo
 	return worktreeCount > 1
 }
 
-// loadAndMergeConfigs loads user and repo TOML configs and merges them.
-func loadAndMergeConfigs(o parseOpts) (FileConfig, error) {
+// loadAndMergeConfigs loads user preferences and, for local views, repo overrides.
+func loadAndMergeConfigs(o parseOpts, includeRepo bool) (FileConfig, error) {
 	up := o.userConfigPath
 	if up == "" {
 		up = userConfigPath()
@@ -144,6 +155,9 @@ func loadAndMergeConfigs(o parseOpts) (FileConfig, error) {
 	userConfig, err := LoadFileConfig(up)
 	if err != nil {
 		return FileConfig{}, fmt.Errorf("user config %s: %w", up, err)
+	}
+	if !includeRepo {
+		return userConfig, nil
 	}
 
 	rp := o.repoConfigPath

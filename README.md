@@ -70,6 +70,17 @@ scry --base origin/main --commit --commit-auto
 scry --no-dashboard
 ```
 
+### Review a GitHub pull request
+
+Open a GitHub PR URL from any directory with the [GitHub CLI](https://cli.github.com/) installed and authenticated (`gh auth login`).
+
+```bash
+scry https://github.com/owner/repo/pull/123
+```
+
+The viewer shows GitHub's cumulative diff. Press `r` to fetch it again.
+Worktree actions, persistent notes, and whitespace-ignore mode require a local diff.
+
 ### Persistent notes (CLI)
 
 Persistent notes are private to Scry and the selected local worktree. They are

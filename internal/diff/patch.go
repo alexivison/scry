@@ -70,9 +70,13 @@ func (s *PatchService) LoadPatch(ctx context.Context, cmp model.ResolvedCompare,
 		return model.FilePatch{Summary: summary}, model.ErrSubmodule
 	}
 
-	fd, err := godiff.ParseFileDiff([]byte(raw))
+	return parseTextPatch(raw, summary)
+}
+
+func parseTextPatch(raw string, summary model.FileSummary) (model.FilePatch, error) {
+	fd, err := godiff.NewFileDiffReader(strings.NewReader(raw)).Read()
 	if err != nil {
-		return model.FilePatch{}, fmt.Errorf("parse patch for %s: %w", filePath, err)
+		return model.FilePatch{}, fmt.Errorf("parse patch for %s: %w", summary.Path, err)
 	}
 
 	// go-diff strips "\ No newline at end of file" markers from Hunk.Body.
