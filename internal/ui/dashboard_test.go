@@ -113,6 +113,7 @@ func TestDashboardDrillDown(t *testing.T) {
 	state := dashboardState()
 	state.DashboardState.SelectedIdx = 1
 	state.CompareBasis = model.CompareBasisHeadDirty
+	state.PatchDiffMode = model.PatchDiffModeSideBySide
 	provider := &mockDrillDownProvider{
 		result: DrillDownResult{
 			Compare: model.ResolvedCompare{BaseRef: "abc", WorkingTree: true, DiffRange: "abc"},
@@ -133,6 +134,9 @@ func TestDashboardDrillDown(t *testing.T) {
 	}
 	if cmd == nil {
 		t.Fatal("expected async drill-down command, got nil")
+	}
+	if um.State.PatchDiffMode != model.PatchDiffModeUnified {
+		t.Fatalf("fresh worktree review DiffMode = %v, want unified", um.State.PatchDiffMode)
 	}
 
 	// Execute the async command.
@@ -471,6 +475,24 @@ func TestDashboardReturnFromDrillDown(t *testing.T) {
 				t.Errorf("SelectedIdx = %d, want 1 (preserved)", um.State.DashboardState.SelectedIdx)
 			}
 		})
+	}
+}
+
+func TestDrillDownHFromFlatFileReturnsToDashboard(t *testing.T) {
+	t.Parallel()
+
+	state := dashboardState()
+	state.DashboardState.DrillDown = true
+	state.FocusPane = model.PaneFiles
+	state.Files = []model.FileSummary{{Path: "internal/app.go", Status: model.StatusModified}}
+	state.SelectedFile = 0
+	m := NewModel(state)
+	m.width = 100
+	m.height = 30
+
+	m, _ = sendKey(m, "h")
+	if m.State.DashboardState.DrillDown || m.State.FocusPane != model.PaneDashboard {
+		t.Fatalf("h did not return from flat worktree review: drilldown=%v focus=%q", m.State.DashboardState.DrillDown, m.State.FocusPane)
 	}
 }
 

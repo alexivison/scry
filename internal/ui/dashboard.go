@@ -325,6 +325,9 @@ func (m Model) startDrillDown(wt model.WorktreeInfo) (tea.Model, tea.Cmd) {
 		m.State.SelectedFile = -1
 		m.State.FileTreeCursor = 0
 		m.State.FileTreeCollapsed = make(map[string]bool)
+		m.State.PatchDiffMode = model.PatchDiffModeUnified
+		m.filePathFilter = ""
+		m.filterEditing = false
 		// Clear freshness state so stale generations from a previous worktree don't leak.
 		m.State.FileChangeGen = make(map[string]int)
 		m.setNoteStore(nil, nil)
@@ -418,15 +421,9 @@ func (m *Model) returnToDashboard() {
 // updateDrillDown handles keys when in worktree drill-down (file/patch view for a single worktree).
 func (m Model) updateDrillDown(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
-	case "esc":
+	case "esc", "h", "left":
 		m.returnToDashboard()
 		return m, nil
-	case "h", "left":
-		row, ok := m.currentFileTreeRow()
-		if !ok || (row.Kind == panes.FileTreeRowFile && parentDir(row.Path) == "") {
-			m.returnToDashboard()
-			return m, nil
-		}
 	}
 	return m.updateFiles(msg)
 }

@@ -23,9 +23,9 @@ func TestPullRequestRefreshReplacesTheSnapshot(t *testing.T) {
 	updated.Hunks[0].Lines[0].Text = "refreshed text"
 	oldLoader := &countingPatchLoader{patches: map[string]model.FilePatch{"main.go": previous}}
 	newLoader := &countingPatchLoader{patches: map[string]model.FilePatch{"main.go": updated}}
-	m := NewModel(state, WithPatchLoader(oldLoader), WithPullRequest("owner/example-app#123", func(context.Context) (PatchLoader, []model.FileSummary, error) {
-		return newLoader, state.Files, nil
-	}))
+	m := NewModel(state, WithPatchLoader(oldLoader), WithPullRequest("owner/example-app#123", func(context.Context) (PatchLoader, []model.FileSummary, string, error) {
+		return newLoader, state.Files, "refreshed description", nil
+	}), WithPullRequestDescription("initial description"))
 
 	resized, initialPatch := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = deepDrain(t, resized.(Model), initialPatch)
@@ -43,6 +43,9 @@ func TestPullRequestRefreshReplacesTheSnapshot(t *testing.T) {
 	m = deepDrain(t, m, refresh)
 	if m.State.RefreshInFlight {
 		t.Fatal("refresh did not finish")
+	}
+	if m.pullRequestBody != "refreshed description" {
+		t.Fatalf("description = %q, want refreshed description", m.pullRequestBody)
 	}
 	patch := m.State.Patches["main.go"].Patch
 	if patch == nil || patch.Hunks[0].Lines[0].Text != "refreshed text" {

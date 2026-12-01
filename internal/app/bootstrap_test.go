@@ -43,8 +43,8 @@ func TestInitialDiffStateDefaultsToSplitLayout(t *testing.T) {
 	if state.FocusPane != model.PaneFiles {
 		t.Fatalf("FocusPane = %q, want %q", state.FocusPane, model.PaneFiles)
 	}
-	if state.PatchDiffMode != model.PatchDiffModeSideBySide {
-		t.Fatalf("PatchDiffMode = %v, want %v", state.PatchDiffMode, model.PatchDiffModeSideBySide)
+	if state.PatchDiffMode != model.PatchDiffModeUnified {
+		t.Fatalf("PatchDiffMode = %v, want %v", state.PatchDiffMode, model.PatchDiffModeUnified)
 	}
 	if state.Patches == nil {
 		t.Fatal("Patches map is nil")

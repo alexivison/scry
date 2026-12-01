@@ -25,6 +25,12 @@ func (m Model) renderErrorBar(msg string) string {
 }
 
 func (m Model) viewStatusBar() string {
+	if m.descriptionReading {
+		return m.renderBar("PR description · j/k scroll · ctrl+f/b page · D or Esc back", statusBarStyle)
+	}
+	if m.filterEditing {
+		return m.viewFilePathFilter()
+	}
 	// Full-width error/status messages take priority over segmented bar.
 	if m.State.FocusPane == model.PaneDashboard {
 		ds := m.State.DashboardState
