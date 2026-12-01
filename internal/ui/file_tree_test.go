@@ -112,6 +112,47 @@ func TestPathFilterAndPatchSearchUseSeparateShortcuts(t *testing.T) {
 	}
 }
 
+func TestJumpChangedFileStaysWithinPathFilteredFiles(t *testing.T) {
+	t.Parallel()
+
+	state := treeState()
+	state.Files = []model.FileSummary{
+		{Path: "src/a.go", Status: model.StatusModified},
+		{Path: "docs/change.md", Status: model.StatusModified},
+		{Path: "src/b.go", Status: model.StatusModified},
+	}
+	state.CacheGeneration = 5
+	state.FileChangeGen = map[string]int{"docs/change.md": 5, "src/b.go": 5}
+	m := NewModel(state)
+	m.filePathFilter = "src/"
+	m.width = 120
+	m.height = 30
+
+	m, _ = sendKey(m, "]")
+	m, _ = sendKey(m, "c")
+	if m.State.SelectedFile != 2 || selectedTreePath(m) != "src/b.go" {
+		t.Fatalf("next changed file under path filter selected index %d path %q, want src/b.go", m.State.SelectedFile, selectedTreePath(m))
+	}
+}
+
+func TestPreviousChangedFileWithNoPathMatchesIsSafe(t *testing.T) {
+	t.Parallel()
+
+	state := treeState()
+	state.SelectedFile = -1
+	m := NewModel(state)
+	m.filePathFilter = "no-match"
+	m.State.SelectedFile = -1
+	m.width = 120
+	m.height = 30
+
+	m, _ = sendKey(m, "[")
+	m, _ = sendKey(m, "c")
+	if m.State.SelectedFile != -1 {
+		t.Fatalf("SelectedFile = %d after [c with no matching files, want -1", m.State.SelectedFile)
+	}
+}
+
 func TestFileFilterCycleUpdatesSelectionAndEmptyState(t *testing.T) {
 	t.Parallel()
 

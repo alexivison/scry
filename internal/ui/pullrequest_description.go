@@ -7,6 +7,9 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/alexivison/scry/internal/model"
+	"github.com/alexivison/scry/internal/terminal"
+	"github.com/alexivison/scry/internal/ui/panes"
 	"github.com/alexivison/scry/internal/ui/theme"
 )
 
@@ -48,13 +51,15 @@ func (m Model) renderReviewPatch(width, height, outerWidth int) string {
 	if !m.descriptionCollapsed {
 		body := m.pullRequestDescriptionLines(max(width-2, 1))
 		bodyLimit := min(6, max(height/3, 1))
-		if len(body) > bodyLimit {
+		truncated := len(body) > bodyLimit
+		if truncated {
 			bodyLimit = max(bodyLimit-1, 0)
 		}
+		bodyLimit = min(bodyLimit, len(body))
 		for _, line := range body[:bodyLimit] {
 			lines = append(lines, prDescriptionStyle.Render(line))
 		}
-		if len(body) > bodyLimit {
+		if truncated {
 			lines = append(lines, prDescriptionStyle.Render("… (D read full description)"))
 		}
 	}
@@ -87,6 +92,7 @@ func (m Model) renderDescriptionReader(width, height int) string {
 }
 
 func (m Model) updateDescriptionReader(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	delta := 0
 	switch msg.String() {
 	case "D", "esc":
 		m.descriptionReading = false
@@ -96,17 +102,37 @@ func (m Model) updateDescriptionReader(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.quitting = true
 		return m, tea.Quit
 	case "j", "down":
-		m.descriptionScroll++
+		delta = 1
 	case "k", "up":
-		m.descriptionScroll = max(m.descriptionScroll-1, 0)
+		delta = -1
 	case "ctrl+d":
-		m.descriptionScroll += max(m.height/2, 1)
+		delta = max(m.height/2, 1)
 	case "ctrl+u":
-		m.descriptionScroll = max(m.descriptionScroll-max(m.height/2, 1), 0)
+		delta = -max(m.height/2, 1)
 	case "ctrl+f", "space":
-		m.descriptionScroll += max(m.height-4, 1)
+		delta = max(m.height-4, 1)
 	case "ctrl+b":
-		m.descriptionScroll = max(m.descriptionScroll-max(m.height-4, 1), 0)
+		delta = -max(m.height-4, 1)
 	}
+	wrapWidth, visible := m.descriptionReaderViewport()
+	maxOffset := max(len(m.pullRequestDescriptionLines(wrapWidth))-visible, 0)
+	m.descriptionScroll = min(max(m.descriptionScroll+delta, 0), maxOffset)
 	return m, nil
+}
+
+// descriptionReaderViewport returns the body's wrap width and visible line count
+// for the same pane geometry used by View.
+func (m Model) descriptionReaderViewport() (wrapWidth, visible int) {
+	outerWidth := m.width
+	outerHeight := max(m.height-1, 3)
+	if m.State.Layout == model.LayoutSplit && m.widthTierNow() >= terminal.WidthCompactSplit {
+		availableWidth := max(m.width-1, 2)
+		fileWidth := fileListWidth(availableWidth)
+		if fileWidth >= availableWidth {
+			fileWidth = availableWidth - 1
+		}
+		outerWidth = availableWidth - fileWidth
+	}
+	width, height := panes.UnboxedSectionDimensions(outerWidth, outerHeight)
+	return max(width-2, 1), max(height-2, 0)
 }

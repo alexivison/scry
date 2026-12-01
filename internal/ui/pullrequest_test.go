@@ -23,8 +23,9 @@ func TestPullRequestRefreshReplacesTheSnapshot(t *testing.T) {
 	updated.Hunks[0].Lines[0].Text = "refreshed text"
 	oldLoader := &countingPatchLoader{patches: map[string]model.FilePatch{"main.go": previous}}
 	newLoader := &countingPatchLoader{patches: map[string]model.FilePatch{"main.go": updated}}
-	m := NewModel(state, WithPatchLoader(oldLoader), WithPullRequest("owner/example-app#123", func(context.Context) (PatchLoader, []model.FileSummary, string, error) {
-		return newLoader, state.Files, "refreshed description", nil
+	m := NewModel(state, WithPatchLoader(oldLoader), WithPullRequest("owner/example-app#123", func(context.Context) (PatchLoader, []model.FileSummary, *string, error) {
+		description := "refreshed description"
+		return newLoader, state.Files, &description, nil
 	}), WithPullRequestDescription("initial description"))
 
 	resized, initialPatch := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
@@ -54,5 +55,33 @@ func TestPullRequestRefreshReplacesTheSnapshot(t *testing.T) {
 	late, _ := m.Update(PatchLoadedMsg{Path: "other.go", Patch: previous, Gen: gen})
 	if _, cached := late.(Model).State.Patches["other.go"]; cached {
 		t.Fatal("a patch from the previous snapshot survived refresh")
+	}
+}
+
+func TestPullRequestRefreshKeepsBodyOnLookupFailureAndClearsOnEmptySuccess(t *testing.T) {
+	state := sampleState()
+	state.Layout = model.LayoutSplit
+	state.Files = []model.FileSummary{{Path: "main.go", Status: model.StatusModified}}
+	loader := &countingPatchLoader{patches: map[string]model.FilePatch{"main.go": samplePatch()}}
+	loads := 0
+	m := NewModel(state, WithPatchLoader(loader), WithPullRequest("owner/example-app#123", func(context.Context) (PatchLoader, []model.FileSummary, *string, error) {
+		loads++
+		if loads == 1 {
+			return loader, state.Files, nil, nil
+		}
+		empty := ""
+		return loader, state.Files, &empty, nil
+	}), WithPullRequestDescription("keep this body"))
+
+	updated, cmd := m.startRefresh()
+	m = deepDrain(t, updated.(Model), cmd)
+	if m.pullRequestBody != "keep this body" {
+		t.Fatalf("body after failed lookup = %q, want prior body", m.pullRequestBody)
+	}
+
+	updated, cmd = m.startRefresh()
+	m = deepDrain(t, updated.(Model), cmd)
+	if m.pullRequestBody != "" {
+		t.Fatalf("body after successful empty lookup = %q, want empty", m.pullRequestBody)
 	}
 }

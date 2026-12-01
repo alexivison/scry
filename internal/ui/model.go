@@ -39,9 +39,10 @@ type MetadataLoader interface {
 	ListFiles(ctx context.Context, cmp model.ResolvedCompare) ([]model.FileSummary, error)
 }
 
-// PullRequestLoader returns file metadata, the PR description, and a patch
-// loader for the same GitHub snapshot.
-type PullRequestLoader func(context.Context) (PatchLoader, []model.FileSummary, string, error)
+// PullRequestLoader returns file metadata, an optional PR description update,
+// and a patch loader for the same GitHub snapshot. A nil description means the
+// supplementary body lookup failed and the current description should be kept.
+type PullRequestLoader func(context.Context) (PatchLoader, []model.FileSummary, *string, error)
 
 // CompareReResolver re-resolves the compare specification against current refs.
 type CompareReResolver interface {
@@ -235,7 +236,7 @@ type PatchLoadedMsg struct {
 type MetadataLoadedMsg struct {
 	Compare     *model.ResolvedCompare // non-nil when compare was re-resolved
 	Files       []model.FileSummary
-	Description string
+	Description *string
 	Gen         int
 	Err         error
 	patchLoader PatchLoader // new snapshot for a pull request refresh
@@ -951,17 +952,46 @@ func (m Model) fileListPageUp() (tea.Model, tea.Cmd) {
 
 // jumpChangedFile navigates to the next (forward=true) or previous hot/warm file.
 func (m Model) jumpChangedFile(forward bool) (tea.Model, tea.Cmd) {
-	var idx int
-	var ok bool
-	if forward {
-		idx, ok = review.NextChangedFile(m.State.Files, m.State.FileChangeGen, m.State.CacheGeneration, m.State.SelectedFile)
-	} else {
-		idx, ok = review.PrevChangedFile(m.State.Files, m.State.FileChangeGen, m.State.CacheGeneration, m.State.SelectedFile)
+	visibleFiles := make([]int, 0, len(m.State.Files))
+	currentPosition := -1
+	for _, row := range m.fileTreeProjection().Rows {
+		if row.Kind != panes.FileTreeRowFile || row.FileIndex < 0 || row.FileIndex >= len(m.State.Files) {
+			continue
+		}
+		if row.FileIndex == m.State.SelectedFile {
+			currentPosition = len(visibleFiles)
+		}
+		visibleFiles = append(visibleFiles, row.FileIndex)
 	}
-	if !ok {
+	if len(visibleFiles) == 0 {
 		return m, nil
 	}
-	cursor, ok := panes.FileListCursorForFile(m.State.Files, m.State.FileFilter, m.filePathFilter, idx)
+
+	target := -1
+	for step := 1; step <= len(visibleFiles); step++ {
+		position := 0
+		if currentPosition < 0 {
+			if forward {
+				position = step - 1
+			} else {
+				position = len(visibleFiles) - step
+			}
+		} else if forward {
+			position = (currentPosition + step) % len(visibleFiles)
+		} else {
+			position = (currentPosition - step + len(visibleFiles)) % len(visibleFiles)
+		}
+		idx := visibleFiles[position]
+		changeGen, changed := m.State.FileChangeGen[m.State.Files[idx].Path]
+		if changed && review.ComputeFreshness(changeGen, m.State.CacheGeneration) >= review.FreshnessWarm {
+			target = idx
+			break
+		}
+	}
+	if target < 0 {
+		return m, nil
+	}
+	cursor, ok := panes.FileListCursorForFile(m.State.Files, m.State.FileFilter, m.filePathFilter, target)
 	if !ok {
 		return m, nil
 	}
@@ -1345,13 +1375,15 @@ func (m Model) handleMetadataLoaded(msg MetadataLoadedMsg) (tea.Model, tea.Cmd) 
 		return m, nil
 	}
 	m.refreshErr = ""
-	previousDescription := m.pullRequestBody
-	m.pullRequestBody = msg.Description
-	if strings.TrimSpace(m.pullRequestBody) == "" {
-		m.descriptionCollapsed = false
-		m.descriptionReading = false
-	} else if previousDescription == "" {
-		m.descriptionCollapsed = false
+	if msg.Description != nil {
+		previousDescription := m.pullRequestBody
+		m.pullRequestBody = *msg.Description
+		if strings.TrimSpace(m.pullRequestBody) == "" {
+			m.descriptionCollapsed = false
+			m.descriptionReading = false
+		} else if previousDescription == "" {
+			m.descriptionCollapsed = false
+		}
 	}
 
 	// Apply re-resolved compare if present.

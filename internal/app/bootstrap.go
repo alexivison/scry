@@ -123,20 +123,8 @@ func runDiff(ctx context.Context, cfg config.Config, boot source.BootstrapResult
 
 func runPullRequest(ctx context.Context, cfg config.Config, colorProfile terminal.ColorProfile) int {
 	pr := cfg.PullRequest
-	load := func(ctx context.Context) (ui.PatchLoader, []model.FileSummary, string, error) {
-		raw, err := gitexec.PullRequestDiff(ctx, pr.URL())
-		if err != nil {
-			return nil, nil, "", err
-		}
-		patches, err := diff.ParsePullRequestDiff(raw)
-		if err != nil {
-			return nil, nil, "", err
-		}
-		body, err := gitexec.PullRequestBody(ctx, pr.URL())
-		if err != nil {
-			return nil, nil, "", err
-		}
-		return patches, patches.Files(), body, nil
+	load := func(ctx context.Context) (ui.PatchLoader, []model.FileSummary, *string, error) {
+		return loadPullRequestSnapshot(ctx, pr.URL())
 	}
 	patches, files, description, err := load(ctx)
 	if err != nil {
@@ -146,7 +134,29 @@ func runPullRequest(ctx context.Context, cfg config.Config, colorProfile termina
 
 	cfg.IgnoreWhitespace = false
 	state := initialDiffState(cfg, model.ResolvedCompare{}, "", files)
-	return runModel(state, ui.WithColorProfile(colorProfile), ui.WithPatchLoader(patches), ui.WithPullRequest(pr.String(), load), ui.WithPullRequestDescription(description))
+	opts := []ui.ModelOption{ui.WithColorProfile(colorProfile), ui.WithPatchLoader(patches), ui.WithPullRequest(pr.String(), load)}
+	if description != nil {
+		opts = append(opts, ui.WithPullRequestDescription(*description))
+	}
+	return runModel(state, opts...)
+}
+
+func loadPullRequestSnapshot(ctx context.Context, url string) (ui.PatchLoader, []model.FileSummary, *string, error) {
+	raw, err := gitexec.PullRequestDiff(ctx, url)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	patches, err := diff.ParsePullRequestDiff(raw)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	files := patches.Files()
+	body, err := gitexec.PullRequestBody(ctx, url)
+	if err != nil {
+		// A missing description must not prevent reviewing a valid diff.
+		return patches, files, nil, nil
+	}
+	return patches, files, &body, nil
 }
 
 func runModel(state model.AppState, opts ...ui.ModelOption) int {
