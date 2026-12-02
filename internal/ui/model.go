@@ -159,6 +159,12 @@ func NewModel(state model.AppState, opts ...ModelOption) Model {
 	for _, opt := range opts {
 		opt(&m)
 	}
+	// Options can come in any order, so only now is it known whether this is a
+	// pull request review that has to go without notes. Its note keys are
+	// inert, so a setup failure is no status message; c reports it instead.
+	if !m.notesEnabled() {
+		m.noteState.unavailable, m.noteState.err = m.noteState.err, ""
+	}
 	if m.hasPullRequestDescription() {
 		m.setFileTreeCursor(0)
 	}
@@ -412,6 +418,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Clear transient status messages on any key press.
 		m.State.DiscardErr = ""
+		// In a pull request review the status bar carries the pull request and
+		// the refresh state, so a note message (advice such as "No notes", or
+		// the reason notes are unavailable) lasts until the next key press
+		// instead of covering them. That key press also clears a background
+		// "notes refresh failed", while a failed save stays up for as long as its
+		// composer is open, as composer keys return before this point. A worktree
+		// review keeps its note messages until a note action replaces them.
+		if m.pullRequest != "" {
+			m.noteState.err = ""
+		}
 		// Clear pending multi-key buffer on global keys to prevent stale
 		// ] / [ / g from stealing a later keystroke.
 		switch msg.String() {
@@ -482,14 +498,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.showHelp {
 			return m.updateHelp(msg)
 		}
-		if m.pullRequest == "" && m.State.FocusPane != model.PaneSearch && m.State.FocusPane != model.PaneCommit && m.State.FocusPane != model.PaneDashboard {
+		// Without notes the note keys are inert, except that c says why.
+		noteKeys := m.notesEnabled() || (msg.String() == "c" && m.noteState.unavailable != "")
+		if noteKeys && m.State.FocusPane != model.PaneSearch && m.State.FocusPane != model.PaneCommit && m.State.FocusPane != model.PaneDashboard {
 			switch msg.String() {
 			case "}":
 				return m.moveNoteSelection(1)
 			case "{":
 				return m.moveNoteSelection(-1)
 			case "c":
-				if m.State.FocusPane == model.PanePatch && m.pendingKey == 0 {
+				// The pull request summary opens with file-list focus, where c
+				// would otherwise do nothing; say why it can't add a note.
+				if (m.State.FocusPane == model.PanePatch || m.prSummarySelected()) && m.pendingKey == 0 {
 					return m.startNoteComposer("")
 				}
 			case "e":
@@ -1425,11 +1445,20 @@ func (m Model) handleMetadataLoaded(msg MetadataLoadedMsg) (tea.Model, tea.Cmd) 
 	m.searchIndex = nil
 	m.searchNotFound = ""
 
-	if _, ok := m.currentFileTreeRow(); !ok {
-		return m, nil
+	// A pull request refresh brings a new diff, the only thing its notes can
+	// be checked against, so check them now. A worktree refresh already
+	// started its note load, which reads the files directly.
+	var noteCmd tea.Cmd
+	if msg.patchLoader != nil {
+		noteCmd = m.startNoteLoad()
 	}
 
-	return m.loadSelectedPatch()
+	if _, ok := m.currentFileTreeRow(); !ok {
+		return m, noteCmd
+	}
+
+	updated, patchCmd := m.loadSelectedPatch()
+	return updated, tea.Batch(noteCmd, patchCmd)
 }
 
 // loadSelectedPatch fires an async patch load for the selected file or folder
@@ -2054,7 +2083,7 @@ func (m Model) viewHelp() string {
 	} else {
 		help = append(help, "  h/Esc     back to file list")
 	}
-	if m.pullRequest == "" {
+	if m.notesEnabled() {
 		help = append(help, "  n/p hunk  }/{ note navigation")
 	} else {
 		help = append(help, "  n/p       next/previous hunk")
@@ -2082,6 +2111,10 @@ func (m Model) viewHelp() string {
 			"  o         open file in nvim",
 			"  W         toggle whitespace ignore",
 			"  X         discard selected file's changes",
+		)
+	}
+	if m.notesEnabled() {
+		help = append(help,
 			"  c/e/R/d   create/edit/resolve/delete note",
 			"  Enter newline · Alt+Enter submit · Ctrl+G editor · Esc cancel composer",
 		)
@@ -2279,7 +2312,11 @@ func (m Model) patchFooter() string {
 			pct = 100
 		}
 	}
-	return fmt.Sprintf("%s · %d%% · c note · }/{ navigate", hunkInfo, pct)
+	footer := fmt.Sprintf("%s · %d%%", hunkInfo, pct)
+	if m.notesEnabled() {
+		footer += " · c note · }/{ navigate"
+	}
+	return footer
 }
 
 // syncFileListScroll adjusts fileListScroll so the selected file stays visible

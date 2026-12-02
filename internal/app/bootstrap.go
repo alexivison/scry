@@ -134,11 +134,25 @@ func runPullRequest(ctx context.Context, cfg config.Config, colorProfile termina
 
 	cfg.IgnoreWhitespace = false
 	state := initialDiffState(cfg, model.ResolvedCompare{}, "", files)
-	opts := []ui.ModelOption{ui.WithColorProfile(colorProfile), ui.WithPatchLoader(patches), ui.WithPullRequest(pr.String(), load)}
+	configDir, configErr := os.UserConfigDir()
+	return runModel(state, pullRequestOptions(*pr, colorProfile, patches, load, description, configDir, configErr)...)
+}
+
+// pullRequestOptions wires a pull request review: the diff it opened with, the
+// loader that refreshes it, the description, and the pull request's private
+// note store (or why it is unavailable).
+func pullRequestOptions(pr config.PullRequest, colorProfile terminal.ColorProfile, patches ui.PatchLoader, load ui.PullRequestLoader, description *string, configDir string, configErr error) []ui.ModelOption {
+	noteStore, noteErr := noteStoreForPullRequest(pr, configDir, configErr)
+	opts := []ui.ModelOption{
+		ui.WithColorProfile(colorProfile),
+		ui.WithPatchLoader(patches),
+		ui.WithPullRequest(pr.String(), load),
+		ui.WithNoteStore(noteStore, noteErr),
+	}
 	if description != nil {
 		opts = append(opts, ui.WithPullRequestDescription(*description))
 	}
-	return runModel(state, opts...)
+	return opts
 }
 
 func loadPullRequestSnapshot(ctx context.Context, url string) (ui.PatchLoader, []model.FileSummary, *string, error) {
@@ -333,6 +347,15 @@ func (d *drillDownProviderImpl) LoadDrillDown(ctx context.Context, worktreePath 
 		NoteStore:     noteStore,
 		NoteErr:       noteErr,
 	}, nil
+}
+
+// noteStoreForPullRequest keeps one private ledger per pull request, keyed by
+// its host, owner, repository and number rather than by any checkout.
+func noteStoreForPullRequest(pr config.PullRequest, configDir string, setupErr error) (*notes.Store, error) {
+	if setupErr != nil {
+		return nil, setupErr
+	}
+	return notes.NewPullRequestStore(notes.PullRequest{Host: pr.Host(), Owner: pr.Owner(), Repo: pr.Name(), Number: pr.Number}, configDir)
 }
 
 func noteStoreForWorktree(worktree, configDir string, setupErr error) (*notes.Store, error) {

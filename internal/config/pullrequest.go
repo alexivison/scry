@@ -9,9 +9,12 @@ import (
 	"strings"
 )
 
+// pullRequestHost is the only host pull requests are read from.
+const pullRequestHost = "github.com"
+
 // PullRequest identifies a pull request on GitHub.com.
 type PullRequest struct {
-	Repository string
+	Repository string // owner/name
 	Number     int
 }
 
@@ -20,7 +23,22 @@ func (p PullRequest) String() string {
 }
 
 func (p PullRequest) URL() string {
-	return fmt.Sprintf("https://github.com/%s/pull/%d", p.Repository, p.Number)
+	return fmt.Sprintf("https://%s/%s/pull/%d", pullRequestHost, p.Repository, p.Number)
+}
+
+// Host returns the host that serves the pull request.
+func (p PullRequest) Host() string { return pullRequestHost }
+
+// Owner returns the account that owns the repository.
+func (p PullRequest) Owner() string {
+	owner, _, _ := strings.Cut(p.Repository, "/")
+	return owner
+}
+
+// Name returns the repository name without its owner.
+func (p PullRequest) Name() string {
+	_, name, _ := strings.Cut(p.Repository, "/")
+	return name
 }
 
 var pullRequestPath = regexp.MustCompile(`^/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)(?:/(?:files|changes|commits|checks))?/?$`)

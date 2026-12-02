@@ -24,6 +24,26 @@ func TestParsePullRequestURL(t *testing.T) {
 	}
 }
 
+func TestPullRequestIdentity(t *testing.T) {
+	t.Parallel()
+	for _, url := range []string{
+		"https://github.com/Owner/example-app/pull/123",
+		"https://GitHub.com/Owner/example-app/pull/123/files",
+	} {
+		cfg, err := Parse([]string{url}, noConfigFiles())
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", url, err)
+		}
+		pr := cfg.PullRequest
+		if pr.Host() != "github.com" || pr.Owner() != "Owner" || pr.Name() != "example-app" || pr.Number != 123 {
+			t.Errorf("Parse(%q) identity = %q %q %q #%d, want github.com Owner example-app #123", url, pr.Host(), pr.Owner(), pr.Name(), pr.Number)
+		}
+		if got := pr.Owner() + "/" + pr.Name(); got != pr.Repository {
+			t.Errorf("Owner/Name = %q, want Repository %q", got, pr.Repository)
+		}
+	}
+}
+
 func TestParseRejectsInvalidPullRequestArguments(t *testing.T) {
 	t.Parallel()
 	const validURL = "https://github.com/owner/example-app/pull/123"

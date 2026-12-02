@@ -81,7 +81,15 @@ scry https://github.com/owner/repo/pull/123
 The viewer opens the PR description, rendered from Markdown, as the first entry in the file list when one is available.
 Use `j` / `k` to move between the summary and the changed files. The viewer shows
 GitHub's cumulative diff. Press `r` to fetch it again.
-Worktree actions, persistent notes, and whitespace-ignore mode require a local diff.
+
+Press `c` on a new-side diff line to add a private note, as in a local review.
+Notes stay in Scry, are never posted to GitHub, and are kept per pull request,
+so they return when you reopen it. `r` re-checks them against the fetched diff:
+a note goes stale when its line changes or leaves the diff, since only lines the
+diff shows can be verified. Pull request notes are UI-only for now; `scry note`
+works on local worktrees only.
+
+Worktree actions and whitespace-ignore mode require a local diff.
 
 ### Persistent notes (CLI)
 
@@ -149,7 +157,7 @@ These are intentional omissions, not missing features:
 
 - No staging, rebasing, cherry-picking, or conflict resolution. Commit is opt-in via `--commit`; per-file `X` discard is the only other write op and is gated behind a modal y/N confirmation.
 - No hunk-level or bulk discard
-- No GitHub review comments or review-thread management; persistent notes are private Scry-local notes for the selected worktree and stored outside the repository.
+- No GitHub review comments or review-thread management; persistent notes are private Scry-local notes for the selected worktree or pull request, stored outside the repository.
 - No plugin system
 - No syntax-aware / AST diff mode
 

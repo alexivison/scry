@@ -19,9 +19,9 @@ func (m Model) saveNoteComposer() (tea.Model, tea.Cmd) {
 		m.noteState.err = "Note body cannot be empty"
 		return m, nil
 	}
-	store := m.noteState.store
-	storeGeneration := m.noteStoreGeneration
 	composer := *m.noteState.composer
+	store := composer.store
+	storeGeneration := m.noteStoreGeneration
 	m.noteState.mutating = true
 	m.noteState.err = ""
 	return m, func() tea.Msg {
