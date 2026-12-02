@@ -488,6 +488,75 @@ func TestNoteComposerCreatesMultilineUserNote(t *testing.T) {
 	}
 }
 
+func TestNoteComposerTrimsTheBodyOnSave(t *testing.T) {
+	store := noteActionStore(t)
+	m := notePatchModel()
+	m.noteState.store = store
+
+	m, _ = sendKey(m, "c")
+	for _, key := range []tea.KeyMsg{
+		{Type: tea.KeyEnter},
+		{Type: tea.KeyRunes, Runes: []rune("  first")},
+		{Type: tea.KeyEnter},
+		{Type: tea.KeyEnter},
+		{Type: tea.KeyRunes, Runes: []rune("second")},
+		{Type: tea.KeyEnter},
+		{Type: tea.KeyEnter},
+	} {
+		m = sendNoteKey(m, key)
+	}
+	saveNoteComposer(t, m)
+
+	items, err := store.List(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Body != "first\n\nsecond" {
+		t.Fatalf("saved notes = %#v, want one body %q: leading and trailing whitespace dropped, the blank line between kept", items, "first\n\nsecond")
+	}
+}
+
+func TestNoteComposerTrimsAnExistingBodyWhenItIsEdited(t *testing.T) {
+	store := noteActionStore(t)
+	note, err := store.Add(notes.AddInput{File: "main.go", Line: 2, Body: "kept\n", Author: notes.AuthorUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := notePatchModel()
+	m.noteState.store = store
+	m.noteState.items = []notes.Note{note}
+	m.noteState.selectedID = note.ID
+
+	m, _ = sendKey(m, "e")
+	if m.noteState.composer == nil || m.noteState.composer.input.Value() != "kept\n" {
+		t.Fatalf("e did not open the stored body: %#v", m.noteState.composer)
+	}
+	m = saveNoteComposer(t, m)
+
+	if got := m.noteState.items[0].Body; got != "kept" {
+		t.Fatalf("edited body = %q, want %q", got, "kept")
+	}
+}
+
+func TestNoteComposerRejectsABodyOfOnlyWhitespace(t *testing.T) {
+	store := noteActionStore(t)
+	m := notePatchModel()
+	m.noteState.store = store
+
+	m, _ = sendKey(m, "c")
+	m = sendNoteKey(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("  ")})
+	m = sendNoteKey(m, tea.KeyMsg{Type: tea.KeyEnter})
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter, Alt: true})
+	m = updated.(Model)
+
+	if cmd != nil || m.noteState.composer == nil || !strings.Contains(m.noteState.err, "empty") {
+		t.Fatalf("whitespace-only save = cmd %v, composer open %v, err %q", cmd != nil, m.noteState.composer != nil, m.noteState.err)
+	}
+	if items, err := store.List(nil); err != nil || len(items) != 0 {
+		t.Fatalf("whitespace-only save persisted a note: %#v, %v", items, err)
+	}
+}
+
 func TestNoteComposerRendersInlineWithControls(t *testing.T) {
 	m := notePatchModel()
 	m.noteState.store = noteActionStore(t)
