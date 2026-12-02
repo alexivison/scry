@@ -14,7 +14,10 @@ func (m Model) saveNoteComposer() (tea.Model, tea.Cmd) {
 	if m.noteState.composer == nil || m.noteState.mutating {
 		return m, nil
 	}
-	body := m.noteState.composer.input.Value()
+	// Enter inserts a newline, so a body typed as "text" then Enter would
+	// otherwise be stored with a trailing newline. A body of only whitespace is
+	// empty.
+	body := strings.TrimSpace(m.noteState.composer.input.Value())
 	if body == "" {
 		m.noteState.err = "Note body cannot be empty"
 		return m, nil
