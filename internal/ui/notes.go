@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"sort"
 	"strings"
@@ -26,10 +27,18 @@ type noteUIState struct {
 	confirmDelete bool
 	listScroll    int
 	restoreView   *noteMutationView
+	// unavailable is why a pull request review has no note store. The note
+	// keys are inert there, so it is not a status message that would cover the
+	// review's own status for good; c reports it (see NewModel).
+	unavailable string
 }
 
 type noteComposer struct {
-	input  textarea.Model
+	input textarea.Model
+	// store is diffNoteStore() as of the moment the composer opened, so the
+	// note is saved against the diff it was written on even if a refresh lands
+	// before it is saved.
+	store  *notes.Store
 	noteID string
 	file   string
 	line   int
@@ -64,8 +73,7 @@ func WithNoteStore(store *notes.Store, setupErr error) ModelOption {
 
 func (m *Model) setNoteStore(store *notes.Store, setupErr error) tea.Cmd {
 	previous := m.noteState
-	sameWorktree := previous.store != nil && store != nil && previous.store.Worktree() == store.Worktree()
-	if sameWorktree {
+	if previous.store.SameScope(store) {
 		m.noteState.store = store
 		m.noteState.generation++
 	} else {
@@ -84,11 +92,30 @@ func (m *Model) setNoteStore(store *notes.Store, setupErr error) tea.Cmd {
 	return m.loadNotes()
 }
 
+// notesEnabled reports whether the note keys act. A worktree review always
+// handles them; a pull request review only once it has a note store, so a
+// pull request whose store is unavailable stays inert.
+func (m Model) notesEnabled() bool {
+	return m.pullRequest == "" || m.noteState.store != nil
+}
+
+// diffNoteStore returns the store notes are added and verified through. A
+// pull request has no working tree, so its store anchors to the lines of the
+// diff held now (see diffNoteLines); callers capture it when they start work
+// and get a new one for a newer diff. A worktree store reads its own files.
+func (m Model) diffNoteStore() *notes.Store {
+	store := m.noteState.store
+	if store == nil || store.PullRequest() == "" {
+		return store
+	}
+	return store.WithLines(newDiffNoteLines(m.patchLoader, m.State.Files).lookup)
+}
+
 func (m Model) loadNotes() tea.Cmd {
-	if m.noteState.store == nil {
+	store := m.diffNoteStore()
+	if store == nil {
 		return nil
 	}
-	store := m.noteState.store
 	generation := m.noteState.generation
 	storeGeneration := m.noteStoreGeneration
 	return func() tea.Msg {
@@ -368,7 +395,7 @@ func (m *Model) syncSelectedNoteViewport() {
 
 func (m Model) startNoteComposer(noteID string) (tea.Model, tea.Cmd) {
 	if m.noteState.store == nil {
-		m.noteState.err = "Notes are unavailable"
+		m.noteState.err = cmp.Or(m.noteState.unavailable, "Notes are unavailable")
 		return m, nil
 	}
 
@@ -406,7 +433,7 @@ func (m Model) startNoteComposer(noteID string) (tea.Model, tea.Cmd) {
 	input.SetWidth(max(m.noteComposerWidth(), 20))
 	input.SetHeight(3)
 	input.SetValue(body)
-	m.noteState.composer = &noteComposer{input: input, noteID: noteID, file: file, line: line}
+	m.noteState.composer = &noteComposer{input: input, store: m.diffNoteStore(), noteID: noteID, file: file, line: line}
 	m.noteState.err = ""
 	focus := m.noteState.composer.input.Focus()
 	if row, ok := m.currentFileTreeRow(); ok && row.Kind != panes.FileTreeRowNotes && m.patchViewport != nil {
