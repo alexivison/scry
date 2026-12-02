@@ -11,6 +11,7 @@ import (
 	"github.com/alexivison/scry/internal/model"
 	"github.com/alexivison/scry/internal/terminal"
 	"github.com/alexivison/scry/internal/ui/syntax"
+	"github.com/alexivison/scry/internal/ui/theme"
 )
 
 func TestGutterFormat_SeparatorColumn(t *testing.T) {
@@ -75,7 +76,7 @@ func TestPatchRenderSnapshotRepresentativeDiff(t *testing.T) {
 	vp.GutterVisible = true
 
 	want := strings.Join([]string{
-		"── @@ -1,3 +1,4 @@ func init() ",
+		" @@ -1,3 +1,4 @@ func init()",
 		"   1    1 │  package main",
 		"        2 │ +import \"os\"",
 		"   2    3 │  ",
@@ -108,7 +109,7 @@ func TestFolderPatchRendersFileSeparators(t *testing.T) {
 	}
 }
 
-func TestChangedLinesUseBrightFullWidthBackground(t *testing.T) {
+func TestChangedLinesUseAccentOnMarkerAndTintToEndOfLine(t *testing.T) {
 	oldProfile := lipgloss.ColorProfile()
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	defer lipgloss.SetColorProfile(oldProfile)
@@ -118,26 +119,33 @@ func TestChangedLinesUseBrightFullWidthBackground(t *testing.T) {
 		line   model.DiffLine
 		prefix string
 		bg     string
+		row    string
 	}{
 		{
 			name:   "added",
 			line:   model.DiffLine{Kind: model.LineAdded, NewNo: intP(1), Text: "new()"},
 			prefix: "+",
 			bg:     "48;2;0;95;0",
+			row:    "48;2;22;42;32",
 		},
 		{
 			name:   "deleted",
 			line:   model.DiffLine{Kind: model.LineDeleted, OldNo: intP(1), Text: "old()"},
 			prefix: "-",
 			bg:     "48;2;139;0;0",
+			row:    "48;2;50;31;34",
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got := renderDiffLineHL(tc.line, 16, "", NoSearchMatch(), false, 4, model.LineModeWrap, 0)
-			if !strings.Contains(got, tc.bg) {
-				t.Fatalf("rendered line missing diff background %s: %q", tc.bg, got)
+			if !backgroundActiveAt(got, strings.Index(got, tc.prefix), tc.bg) {
+				t.Fatalf("rendered marker missing accent %s: %q", tc.bg, got)
+			}
+			if !backgroundActiveAt(got, strings.Index(got, tc.line.Text), tc.row) ||
+				!backgroundActiveAt(got, strings.LastIndex(got, " "), tc.row) {
+				t.Fatalf("body and trailing cells should share the row tint %s: %q", tc.row, got)
 			}
 			stripped := ansi.Strip(got)
 			if !strings.HasPrefix(stripped, tc.prefix+tc.line.Text) {
@@ -241,9 +249,14 @@ func TestPairedIntralineChangesPreserveSyntaxHighlighting(t *testing.T) {
 	vp.SetSyntaxHighlighter(syntax.NewLineCache("main.go", "", "", terminal.ColorANSI256))
 
 	got := vp.Render()
-	wantKeyword := lipgloss.NewStyle().Foreground(lipgloss.Color("33")).Bold(true).Render("return")
+	added, _ := theme.DiffTints(termenv.ANSI256)
+	wantKeyword := lipgloss.NewStyle().Foreground(lipgloss.Color("33")).Background(added.Row).Bold(true).Render("return")
 	if !strings.Contains(got, wantKeyword) {
 		t.Fatalf("paired intraline lines should preserve syntax highlighting for unchanged code, got:\n%q", got)
+	}
+	wantChange := lipgloss.NewStyle().Foreground(theme.DiffLineText).Background(added.Mark).Render("new")
+	if !strings.Contains(got, wantChange) {
+		t.Fatalf("changed string text should be readable on the stronger background, got:\n%q", got)
 	}
 }
 
@@ -271,7 +284,7 @@ func TestIntralineHorizontalScrollDoesNotOverflowWideRunes(t *testing.T) {
 	}
 }
 
-func TestSideBySideChangedCellsUseBrightFullWidthBackground(t *testing.T) {
+func TestSideBySideChangedCellsUseAccentAndRowTint(t *testing.T) {
 	oldProfile := lipgloss.ColorProfile()
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	defer lipgloss.SetColorProfile(oldProfile)
@@ -282,6 +295,7 @@ func TestSideBySideChangedCellsUseBrightFullWidthBackground(t *testing.T) {
 		side   sideBySideSide
 		prefix string
 		bg     string
+		row    string
 	}{
 		{
 			name:   "added",
@@ -289,6 +303,7 @@ func TestSideBySideChangedCellsUseBrightFullWidthBackground(t *testing.T) {
 			side:   sideNew,
 			prefix: "+",
 			bg:     "48;2;0;95;0",
+			row:    "48;2;22;42;32",
 		},
 		{
 			name:   "deleted",
@@ -296,6 +311,7 @@ func TestSideBySideChangedCellsUseBrightFullWidthBackground(t *testing.T) {
 			side:   sideOld,
 			prefix: "-",
 			bg:     "48;2;139;0;0",
+			row:    "48;2;50;31;34",
 		},
 	}
 
@@ -310,8 +326,9 @@ func TestSideBySideChangedCellsUseBrightFullWidthBackground(t *testing.T) {
 			}
 
 			got := vp.renderSideBySideCell(cell, 16, tc.side)
-			if !strings.Contains(got, tc.bg) {
-				t.Fatalf("rendered side-by-side cell missing diff background %s: %q", tc.bg, got)
+			if !backgroundActiveAt(got, strings.Index(got, tc.prefix), tc.bg) ||
+				!backgroundActiveAt(got, strings.Index(got, tc.line.Text), tc.row) {
+				t.Fatalf("side-by-side cell should have a marker accent and a row tint: %q", got)
 			}
 			if !strings.HasSuffix(got, "\x1b[0m") {
 				t.Fatalf("rendered side-by-side cell should keep trailing padding inside the diff background: %q", got)
@@ -327,22 +344,15 @@ func TestSideBySideChangedCellsUseBrightFullWidthBackground(t *testing.T) {
 	}
 }
 
-func TestHunkSeparator_HorizontalRule(t *testing.T) {
-	t.Parallel()
+func TestHunkSeparatorUsesNeutralBand(t *testing.T) {
+	oldProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	defer lipgloss.SetColorProfile(oldProfile)
 
-	vp := NewPatchViewport(threeHunkPatch())
-	vp.Width = 80
-	vp.Height = 20
-	output := vp.Render()
-
-	// Hunk separators between hunks should contain ─── horizontal rules.
-	if !strings.Contains(output, "───") {
-		t.Errorf("hunk separator should contain ─── horizontal rule, got:\n%s", output)
-	}
-
-	// The @@ header text should still be present.
-	if !strings.Contains(output, "@@") {
-		t.Errorf("hunk header should still contain @@ markers, got:\n%s", output)
+	got := renderHunkSeparator("@@ -1,3 +1,4 @@ func init()", 60)
+	if !strings.Contains(got, "48;5;237") || !strings.Contains(got, "@@ -1,3 +1,4 @@") ||
+		lipgloss.Width(got) != 60 {
+		t.Fatalf("hunk header should span the pane in the neutral background: %q", got)
 	}
 }
 

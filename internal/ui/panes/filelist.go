@@ -41,15 +41,19 @@ type FileListOpts struct {
 	UseCursor        bool
 	HideCursor       bool
 	NoteCount        int
+	ShowPRSummary    bool
 }
 
-// FileTreeRowKind identifies whether a visible file tree row is a directory or file.
+const PRSummaryLabel = "PR summary"
+
+// FileTreeRowKind identifies the content of a visible explorer row.
 type FileTreeRowKind int
 
 const (
 	FileTreeRowDir FileTreeRowKind = iota
 	FileTreeRowFile
 	FileTreeRowNotes
+	FileTreeRowPRSummary
 )
 
 // FileTreeRow is a visible row in the projected file tree.
@@ -87,14 +91,14 @@ func RenderFileList(files []model.FileSummary, selectedIdx, scrollOffset, width,
 	if len(opts) > 0 {
 		o = opts[0]
 	}
-	if len(files) == 0 && o.NoteCount == 0 {
+	if len(files) == 0 && o.NoteCount == 0 && !o.ShowPRSummary {
 		return "No files changed.", 0
 	}
 
 	cursor := o.Cursor
 	if !o.UseCursor {
 		if o.Flat {
-			cursor, _ = FileListCursorForFile(files, o.Filter, o.PathFilter, selectedIdx)
+			cursor, _ = FileListCursorForFile(files, o, selectedIdx)
 		} else {
 			cursor, _ = FileTreeCursorForFile(files, o.Filter, o.Collapsed, selectedIdx)
 		}
@@ -102,7 +106,8 @@ func RenderFileList(files []model.FileSummary, selectedIdx, scrollOffset, width,
 
 	var proj FileTreeProjection
 	if o.Flat {
-		proj = ProjectFileList(files, o.Filter, o.PathFilter, cursor, o.NoteCount)
+		o.Cursor = cursor
+		proj = ProjectFileList(files, o)
 	} else {
 		proj = ProjectFileTree(files, o.Filter, o.Collapsed, cursor, o.NoteCount)
 	}
@@ -136,31 +141,34 @@ func RenderFileList(files []model.FileSummary, selectedIdx, scrollOffset, width,
 	return strings.Join(lines, "\n"), scrollOffset
 }
 
-// ProjectFileList builds a flat list of changed files and an optional notes row.
-// PathFilter is a case-insensitive substring of the full path.
-func ProjectFileList(files []model.FileSummary, filter model.FileFilter, pathFilter string, cursor, noteCount int) FileTreeProjection {
-	query := strings.ToLower(pathFilter)
-	rows := make([]FileTreeRow, 0, len(files)+1)
+// ProjectFileList builds a flat list with optional PR summary and notes rows.
+func ProjectFileList(files []model.FileSummary, opts FileListOpts) FileTreeProjection {
+	query := strings.ToLower(opts.PathFilter)
+	rows := make([]FileTreeRow, 0, len(files)+2)
+	if opts.ShowPRSummary && query == "" {
+		rows = append(rows, FileTreeRow{Kind: FileTreeRowPRSummary, Label: PRSummaryLabel, FileIndex: -1})
+	}
 	filtered := 0
 	for i, file := range files {
-		if !includeFile(file.Path, filter) || (query != "" && !strings.Contains(strings.ToLower(file.Path), query)) {
+		if !includeFile(file.Path, opts.Filter) || (query != "" && !strings.Contains(strings.ToLower(file.Path), query)) {
 			continue
 		}
 		filtered++
 		rows = append(rows, FileTreeRow{Kind: FileTreeRowFile, Path: file.Path, FileIndex: i, Last: true})
 	}
-	if noteCount > 0 {
-		rows = append(rows, FileTreeRow{Kind: FileTreeRowNotes, Label: fmt.Sprintf("Notes (%d)", noteCount), FileIndex: -1})
+	if opts.NoteCount > 0 {
+		rows = append(rows, FileTreeRow{Kind: FileTreeRowNotes, Label: fmt.Sprintf("Notes (%d)", opts.NoteCount), FileIndex: -1})
 	}
-	return projectionForRows(rows, filtered, len(files), cursor)
+	return projectionForRows(rows, filtered, len(files), opts.Cursor)
 }
 
 // FileListCursorForFile returns the row cursor for a file in a filtered flat list.
-func FileListCursorForFile(files []model.FileSummary, filter model.FileFilter, pathFilter string, fileIndex int) (int, bool) {
+func FileListCursorForFile(files []model.FileSummary, opts FileListOpts, fileIndex int) (int, bool) {
 	if fileIndex < 0 || fileIndex >= len(files) {
 		return 0, false
 	}
-	proj := ProjectFileList(files, filter, pathFilter, 0, 0)
+	opts.Cursor = 0
+	proj := ProjectFileList(files, opts)
 	for i, row := range proj.Rows {
 		if row.Kind == FileTreeRowFile && row.FileIndex == fileIndex {
 			return i, true
@@ -397,6 +405,12 @@ func renderFileTreeRow(files []model.FileSummary, row FileTreeRow, selected bool
 		return renderFileTreeDirEntry(row, selected, width)
 	case FileTreeRowNotes:
 		return renderFileTreeNotesEntry(row, selected, width)
+	case FileTreeRowPRSummary:
+		label := padOrTruncateToWidth("  "+row.Label, width)
+		if selected {
+			return fileSelectedStyle.Render(label)
+		}
+		return label
 	default:
 		return renderFileTreeFileEntry(files[row.FileIndex], selected, width, row)
 	}

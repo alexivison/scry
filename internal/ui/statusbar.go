@@ -25,9 +25,6 @@ func (m Model) renderErrorBar(msg string) string {
 }
 
 func (m Model) viewStatusBar() string {
-	if m.descriptionReading {
-		return m.renderBar("PR description · j/k scroll · ctrl+f/b page · D or Esc back", statusBarStyle)
-	}
 	if m.filterEditing {
 		return m.viewFilePathFilter()
 	}
@@ -88,6 +85,13 @@ func (m Model) viewStatusBar() string {
 	// Segment 2: Mode badges (non-dashboard).
 	if m.State.FocusPane != model.PaneDashboard {
 		segments = append(segments, m.modeBadges())
+	}
+	if m.prSummarySelected() {
+		if m.State.FocusPane == model.PanePatch {
+			segments = append(segments, "j/k scroll · Esc")
+		} else {
+			segments = append(segments, "j/k files · Enter read")
+		}
 	}
 
 	left := " " + strings.Join(segments, sep) + " "

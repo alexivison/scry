@@ -15,6 +15,7 @@ require (
 	github.com/mattn/go-isatty v0.0.20
 	github.com/muesli/termenv v0.16.0
 	github.com/sourcegraph/go-diff v0.7.0
+	github.com/yuin/goldmark v1.8.2
 )
 
 require (

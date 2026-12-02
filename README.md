@@ -78,7 +78,9 @@ Open a GitHub PR URL from any directory with the [GitHub CLI](https://cli.github
 scry https://github.com/owner/repo/pull/123
 ```
 
-The viewer shows GitHub's cumulative diff. Press `r` to fetch it again.
+The viewer opens the PR description, rendered from Markdown, as the first entry in the file list when one is available.
+Use `j` / `k` to move between the summary and the changed files. The viewer shows
+GitHub's cumulative diff. Press `r` to fetch it again.
 Worktree actions, persistent notes, and whitespace-ignore mode require a local diff.
 
 ### Persistent notes (CLI)
@@ -114,6 +116,7 @@ operations.
 | `n` / `p` | Next / previous hunk |
 | `{` / `}` | Previous / next note |
 | `/` | Search in current patch |
+| `f` | Filter changed files by path |
 | `Enter` | Next search match |
 | `N` | Previous search match |
 | `s` | Toggle unified / side-by-side diff |

@@ -52,7 +52,7 @@ func (m Model) restoreFilePathFilter() (tea.Model, tea.Cmd) {
 	m.filterCursorBefore = 0
 	m.filePathFilter = query
 	if selected >= 0 {
-		if fileCursor, ok := panes.FileListCursorForFile(m.State.Files, m.State.FileFilter, query, selected); ok {
+		if fileCursor, ok := panes.FileListCursorForFile(m.State.Files, m.fileListOpts(), selected); ok {
 			cursor = fileCursor
 		} else {
 			cursor = 0
@@ -69,7 +69,7 @@ func (m Model) restoreFilePathFilter() (tea.Model, tea.Cmd) {
 func (m Model) applyFilePathFilter(query string) (tea.Model, tea.Cmd) {
 	previous := m.State.SelectedFile
 	m.filePathFilter = query
-	if cursor, ok := panes.FileListCursorForFile(m.State.Files, m.State.FileFilter, query, previous); ok {
+	if cursor, ok := panes.FileListCursorForFile(m.State.Files, m.fileListOpts(), previous); ok {
 		m.setFileTreeCursor(cursor)
 	} else {
 		m.setFileTreeCursor(0)

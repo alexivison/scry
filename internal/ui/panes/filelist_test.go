@@ -157,7 +157,7 @@ func TestProjectFileListFiltersFullPathsAndKeepsFlatRows(t *testing.T) {
 		{Path: "internal/app.go", Status: model.StatusModified, Additions: 2, Deletions: 1},
 		{Path: "cmd/main.go", Status: model.StatusAdded, Additions: 4},
 	}
-	proj := ProjectFileList(files, model.FileFilterAll, "APP.GO", 0, 0)
+	proj := ProjectFileList(files, FileListOpts{PathFilter: "APP.GO"})
 	if proj.FilteredFiles != 1 || len(proj.Rows) != 1 || proj.Rows[0].Path != "internal/app.go" || proj.SelectedFile != 0 {
 		t.Fatalf("filtered projection = %#v", proj)
 	}

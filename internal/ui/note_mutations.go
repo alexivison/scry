@@ -124,7 +124,7 @@ func (m Model) handleNoteMutation(msg noteMutationMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 		case panes.FileTreeRowNotes:
-			width, _ := m.inactiveNoteListSize()
+			width, _ := m.patchPaneSize()
 			base, _ := panes.NoteListOffset(m.inactiveNotes(), m.noteState.selectedID, width)
 			m.noteState.restoreView = &noteMutationView{notes: true, listOffset: base + m.noteState.listScroll}
 		}

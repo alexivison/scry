@@ -30,8 +30,10 @@ func TestPullRequestRefreshReplacesTheSnapshot(t *testing.T) {
 
 	resized, initialPatch := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = deepDrain(t, resized.(Model), initialPatch)
+	m, firstFile := sendKey(m, "j")
+	m = deepDrain(t, m, firstFile)
 	if m.patchViewport == nil || !strings.Contains(m.viewStatusBar(), "owner/example-app#123") {
-		t.Fatalf("expected the PR label and first patch on launch")
+		t.Fatalf("expected the PR label and patch after selecting the first file")
 	}
 	gen := m.State.CacheGeneration
 	m.State.Patches["other.go"] = model.PatchLoadState{Patch: &previous, Status: model.LoadLoaded, Generation: gen}
@@ -47,6 +49,9 @@ func TestPullRequestRefreshReplacesTheSnapshot(t *testing.T) {
 	}
 	if m.pullRequestBody != "refreshed description" {
 		t.Fatalf("description = %q, want refreshed description", m.pullRequestBody)
+	}
+	if m.prSummarySelected() || m.State.SelectedFile != 0 {
+		t.Fatal("refresh should retain the selected file")
 	}
 	patch := m.State.Patches["main.go"].Patch
 	if patch == nil || patch.Hunks[0].Lines[0].Text != "refreshed text" {
@@ -75,13 +80,13 @@ func TestPullRequestRefreshKeepsBodyOnLookupFailureAndClearsOnEmptySuccess(t *te
 
 	updated, cmd := m.startRefresh()
 	m = deepDrain(t, updated.(Model), cmd)
-	if m.pullRequestBody != "keep this body" {
+	if m.pullRequestBody != "keep this body" || !m.prSummarySelected() {
 		t.Fatalf("body after failed lookup = %q, want prior body", m.pullRequestBody)
 	}
 
 	updated, cmd = m.startRefresh()
 	m = deepDrain(t, updated.(Model), cmd)
-	if m.pullRequestBody != "" {
+	if m.pullRequestBody != "" || m.prSummarySelected() || m.State.SelectedFile != 0 {
 		t.Fatalf("body after successful empty lookup = %q, want empty", m.pullRequestBody)
 	}
 }
