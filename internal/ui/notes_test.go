@@ -201,7 +201,7 @@ func TestNotesFeedSelectedFileAndStaleProjection(t *testing.T) {
 	}
 }
 
-func TestFolderPatchDisplaysNotesForItsFiles(t *testing.T) {
+func TestAggregatePatchDisplaysNotesForSelectedFileOnly(t *testing.T) {
 	m := folderNotePatchModel()
 	m.noteState.items = []notes.Note{
 		uiNote("first", "internal/a.go", 1, notes.StateOpen, "first note"),
@@ -210,12 +210,12 @@ func TestFolderPatchDisplaysNotesForItsFiles(t *testing.T) {
 	}
 
 	output := ansi.Strip(m.renderPatch(72, 30, 72))
-	if strings.Count(output, "first note") != 1 || strings.Count(output, "second note") != 1 || strings.Contains(output, "outside note") {
+	if strings.Count(output, "first note") != 1 || strings.Contains(output, "second note") || strings.Contains(output, "outside note") {
 		t.Fatalf("folder patch received wrong notes:\n%s", output)
 	}
 }
 
-func TestFolderPatchCreatesNoteAtSelectedFileAnchor(t *testing.T) {
+func TestMultiFilePatchCreatesNoteAtSelectedFileAnchor(t *testing.T) {
 	m := folderNotePatchModel()
 	m.noteState.store = noteActionStore(t)
 	m, _ = sendKey(m, "j")
@@ -229,7 +229,7 @@ func TestFolderPatchCreatesNoteAtSelectedFileAnchor(t *testing.T) {
 	}
 }
 
-func TestFolderNoteReloadKeepsAggregatePatchContext(t *testing.T) {
+func TestNoteReloadKeepsSelectedFileReachableInMultiFilePatch(t *testing.T) {
 	m := folderNotePatchModel()
 	note := uiNote("selected", "internal/a.go", 1, notes.StateOpen, "selected note")
 	m.noteState.items = []notes.Note{note}
@@ -243,8 +243,8 @@ func TestFolderNoteReloadKeepsAggregatePatchContext(t *testing.T) {
 	})
 	m = updated.(Model)
 	row, ok := m.currentFileTreeRow()
-	if !ok || row.Kind != panes.FileTreeRowDir || row.Path != "internal" {
-		t.Fatalf("note reload left aggregate patch: %#v", row)
+	if !ok || row.Kind != panes.FileTreeRowFile || row.Path != "internal/a.go" {
+		t.Fatalf("note reload did not focus the note's file: %#v", row)
 	}
 	if m.noteState.selectedID != note.ID {
 		t.Fatalf("note reload changed selection to %q", m.noteState.selectedID)

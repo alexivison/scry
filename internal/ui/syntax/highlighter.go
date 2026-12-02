@@ -4,6 +4,7 @@ package syntax
 import (
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
@@ -151,15 +152,15 @@ func (lc *LineCache) HighlightLineSpanBackground(line int, body string, start, e
 	return lc.highlighter.HighlightSpanBackground(body, start, end, background)
 }
 
-// HighlightLineSpansBackground highlights changed body spans while preserving token styling.
-func (lc *LineCache) HighlightLineSpansBackground(line int, body string, spans []Span, match Span, background lipgloss.Color) string {
+// HighlightLineSpansBackground adds a stronger color to the changed spans of a tinted line.
+func (lc *LineCache) HighlightLineSpansBackground(line int, body string, spans []Span, match Span, background, accent lipgloss.Color) string {
 	if len(spans) == 0 && (match.Start < 0 || match.End <= match.Start) {
-		return lc.HighlightLine(line, body)
+		return lc.HighlightLineBackground(line, body, background)
 	}
 	if lc == nil || lc.highlighter == nil {
 		return body
 	}
-	return lc.highlighter.HighlightSpansBackground(body, spans, match, background)
+	return lc.highlighter.highlightSpans(body, spans, match, background, accent)
 }
 
 // Highlighter wraps a coalesced Chroma lexer.
@@ -175,6 +176,78 @@ func NewHighlighter(path, oldPath, sample string, profiles ...terminal.ColorProf
 		return &Highlighter{profile: profile}
 	}
 	return &Highlighter{lexer: DetectLexer(path, oldPath, sample), profile: profile}
+}
+
+// NewLanguageHighlighter creates a highlighter for a language name, alias or file
+// extension such as a Markdown fence info string. It returns nil when the
+// language is unknown or colors are off; a nil Highlighter returns text unchanged.
+func NewLanguageHighlighter(language string, profiles ...terminal.ColorProfile) *Highlighter {
+	profile := colorProfileOrDefault(profiles...)
+	if profile == terminal.ColorNone || !ValidLanguage(language) {
+		return nil
+	}
+	lexer := languageLexer(language)
+	if lexer == nil {
+		return nil
+	}
+	return &Highlighter{lexer: lexer, profile: profile}
+}
+
+// neverReturns lists chroma v2.23.1 lexers that loop forever on short inputs
+// such as "----------" (Jungle) or a run of backslashes (JSONata). A lexer cannot
+// be interrupted, so text taken from a document must never reach them.
+var neverReturns = map[string]struct{}{"Jungle": {}, "JSONata": {}}
+
+const (
+	languageCacheLimit = 128
+	maxLanguageLength  = 32
+)
+
+// ValidLanguage reports whether name could be a language name or extension.
+// lexers.Get glob-matches the name against every lexer, so its cost grows with
+// the length of the name; text from a document must pass this before lookup.
+func ValidLanguage(name string) bool {
+	if name == "" || len(name) > maxLanguageLength {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '_', c == '+', c == '#', c == '.', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+var languageCache = struct {
+	sync.Mutex
+	lexers map[string]chroma.Lexer
+}{lexers: map[string]chroma.Lexer{}}
+
+// languageLexer memoizes lexers.Get, which glob-matches every lexer when the
+// name is not a known alias and so costs milliseconds for unknown languages.
+func languageLexer(language string) chroma.Lexer {
+	languageCache.Lock()
+	lexer, ok := languageCache.lexers[language]
+	languageCache.Unlock()
+	if ok {
+		return lexer
+	}
+	if found := lexers.Get(language); found != nil {
+		if _, unsafe := neverReturns[found.Config().Name]; !unsafe {
+			lexer = chroma.Coalesce(found)
+		}
+	}
+	languageCache.Lock()
+	if len(languageCache.lexers) >= languageCacheLimit {
+		clear(languageCache.lexers)
+	}
+	languageCache.lexers[language] = lexer
+	languageCache.Unlock()
+	return lexer
 }
 
 // DetectLexer selects a lexer by path, old path, content sample, then fallback.
@@ -217,11 +290,6 @@ func (h *Highlighter) HighlightSpanBackground(body string, start, end int, backg
 	return h.highlight(body, span{start: start, end: end}, background)
 }
 
-// HighlightSpansBackground renders body text with backgrounds on selected raw byte spans.
-func (h *Highlighter) HighlightSpansBackground(body string, spans []Span, match Span, background lipgloss.Color) string {
-	return h.highlightSpans(body, spans, match, background)
-}
-
 func (h *Highlighter) highlight(body string, match span, background lipgloss.Color) string {
 	if body == "" || h == nil || h.profile == terminal.ColorNone || h.lexer == nil {
 		return body
@@ -251,7 +319,7 @@ func (h *Highlighter) highlight(body string, match span, background lipgloss.Col
 	return b.String()
 }
 
-func (h *Highlighter) highlightSpans(body string, spans []Span, match Span, background lipgloss.Color) string {
+func (h *Highlighter) highlightSpans(body string, spans []Span, match Span, background, accent lipgloss.Color) string {
 	if body == "" || h == nil || h.profile == terminal.ColorNone || h.lexer == nil {
 		return body
 	}
@@ -270,7 +338,10 @@ func (h *Highlighter) highlightSpans(body string, spans []Span, match Span, back
 		tokenStart := offset
 		tokenEnd := tokenStart + len(token.Value)
 		style := styleFor(token.Type, h.profile)
-		b.WriteString(renderTokenWithSpans(style, token.Value, tokenStart, spans, match, background))
+		if background != "" {
+			style = style.Background(background)
+		}
+		b.WriteString(renderTokenWithSpans(style, token.Value, tokenStart, spans, match, accent))
 		offset = tokenEnd
 	}
 	if b.Len() == 0 {
@@ -326,7 +397,7 @@ func renderTokenWithSpans(style lipgloss.Style, value string, tokenStart int, sp
 		}
 		segmentStyle := style
 		if background != "" && spansOverlapRaw(spans, start, end) {
-			segmentStyle = segmentStyle.Background(background)
+			segmentStyle = segmentStyle.Foreground(theme.DiffLineText).Background(background)
 		}
 		if spanOverlaps(match, start, end) {
 			segmentStyle = segmentStyle.Reverse(true)

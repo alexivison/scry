@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/alecthomas/chroma/v2"
+	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
@@ -290,4 +291,76 @@ func (p panicLexer) SetAnalyser(func(string) float32) chroma.Lexer {
 
 func (panicLexer) AnalyseText(string) float32 {
 	return 0
+}
+
+func TestNewLanguageHighlighterResolvesNamesAliasesAndExtensions(t *testing.T) {
+	for _, language := range []string{"go", "Go", "golang", "python", "py", "js", "sh", "yml"} {
+		h := NewLanguageHighlighter(language, terminal.ColorANSI256)
+		if h == nil {
+			t.Errorf("%q should resolve to a lexer", language)
+			continue
+		}
+		if got := h.Highlight("x = 1"); ansi.Strip(got) != "x = 1" {
+			t.Errorf("%q changed the text: %q", language, got)
+		}
+	}
+	if h := NewLanguageHighlighter("go", terminal.ColorANSI256); !strings.Contains(h.Highlight("return"), "\x1b[") {
+		t.Fatal("a Go keyword should be styled")
+	}
+}
+
+func TestNewLanguageHighlighterIsNilForUnknownLanguagesAndNoColor(t *testing.T) {
+	if NewLanguageHighlighter("no-such-language-xyz", terminal.ColorANSI256) != nil {
+		t.Fatal("unknown languages should not get a highlighter")
+	}
+	if NewLanguageHighlighter("", terminal.ColorANSI256) != nil || NewLanguageHighlighter("go", terminal.ColorNone) != nil {
+		t.Fatal("empty language and no-color profiles should not get a highlighter")
+	}
+	var h *Highlighter
+	if got := h.Highlight("unchanged"); got != "unchanged" {
+		t.Fatalf("a nil highlighter must return text unchanged, got %q", got)
+	}
+}
+
+func TestValidLanguage(t *testing.T) {
+	for _, name := range []string{"go", "C++", "c#", "objective-c", "shell_session", "tar.gz", "Go1"} {
+		if !ValidLanguage(name) {
+			t.Errorf("%q should be a valid language name", name)
+		}
+	}
+	for _, name := range []string{"", "has space", "a/b", "x*", "[abc]", "a?b", "日本語", "x\x1b", "{.go}", strings.Repeat("x", 33)} {
+		if ValidLanguage(name) {
+			t.Errorf("%q should be rejected", name)
+		}
+	}
+}
+
+func TestNewLanguageHighlighterRejectsHostileNamesWithoutLookup(t *testing.T) {
+	languageCache.Lock()
+	before := len(languageCache.lexers)
+	languageCache.Unlock()
+
+	for _, name := range []string{strings.Repeat("x", 60000), "*", "[a-z]*", "a b"} {
+		if NewLanguageHighlighter(name, terminal.ColorANSI256) != nil {
+			t.Errorf("%.20q produced a highlighter", name)
+		}
+	}
+	languageCache.Lock()
+	defer languageCache.Unlock()
+	if len(languageCache.lexers) != before {
+		t.Fatal("rejected names must not reach the lexer lookup or its cache")
+	}
+}
+
+func TestNewLanguageHighlighterRefusesLexersThatNeverReturn(t *testing.T) {
+	for _, language := range []string{"jungle", "Jungle", "jsonata"} {
+		if NewLanguageHighlighter(language, terminal.ColorANSI256) != nil {
+			t.Errorf("%q must not get a highlighter", language)
+		}
+	}
+	for name := range neverReturns {
+		if lexers.Get(name) == nil {
+			t.Errorf("%q is no longer a chroma lexer; drop it from neverReturns", name)
+		}
+	}
 }

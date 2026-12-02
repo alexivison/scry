@@ -33,21 +33,27 @@ var (
 // FileListOpts holds optional parameters for file list rendering.
 type FileListOpts struct {
 	GroupByDirectory bool // when true, group files by directory with dim headers
+	Flat             bool // render one row per file without directory entries
 	Filter           model.FileFilter
+	PathFilter       string
 	Collapsed        map[string]bool
 	Cursor           int
 	UseCursor        bool
 	HideCursor       bool
 	NoteCount        int
+	ShowPRSummary    bool
 }
 
-// FileTreeRowKind identifies whether a visible file tree row is a directory or file.
+const PRSummaryLabel = "PR summary"
+
+// FileTreeRowKind identifies the content of a visible explorer row.
 type FileTreeRowKind int
 
 const (
 	FileTreeRowDir FileTreeRowKind = iota
 	FileTreeRowFile
 	FileTreeRowNotes
+	FileTreeRowPRSummary
 )
 
 // FileTreeRow is a visible row in the projected file tree.
@@ -85,17 +91,30 @@ func RenderFileList(files []model.FileSummary, selectedIdx, scrollOffset, width,
 	if len(opts) > 0 {
 		o = opts[0]
 	}
-	if len(files) == 0 && o.NoteCount == 0 {
+	if len(files) == 0 && o.NoteCount == 0 && !o.ShowPRSummary {
 		return "No files changed.", 0
 	}
 
 	cursor := o.Cursor
 	if !o.UseCursor {
-		cursor, _ = FileTreeCursorForFile(files, o.Filter, o.Collapsed, selectedIdx)
+		if o.Flat {
+			cursor, _ = FileListCursorForFile(files, o, selectedIdx)
+		} else {
+			cursor, _ = FileTreeCursorForFile(files, o.Filter, o.Collapsed, selectedIdx)
+		}
 	}
 
-	proj := ProjectFileTree(files, o.Filter, o.Collapsed, cursor, o.NoteCount)
+	var proj FileTreeProjection
+	if o.Flat {
+		o.Cursor = cursor
+		proj = ProjectFileList(files, o)
+	} else {
+		proj = ProjectFileTree(files, o.Filter, o.Collapsed, cursor, o.NoteCount)
+	}
 	if len(proj.Rows) == 0 {
+		if o.Flat && o.PathFilter != "" {
+			return "No files match path filter.", 0
+		}
 		return EmptyFileListMessage(o.Filter), 0
 	}
 
@@ -108,13 +127,66 @@ func RenderFileList(files []model.FileSummary, selectedIdx, scrollOffset, width,
 	lines := make([]string, 0, end-scrollOffset)
 	for i := scrollOffset; i < end; i++ {
 		row := proj.Rows[i]
-		line := renderFileTreeRow(files, row, !o.HideCursor && i == proj.Cursor, width)
+		var line string
+		if o.Flat && row.Kind == FileTreeRowFile {
+			line = renderFlatFileEntry(files[row.FileIndex], !o.HideCursor && i == proj.Cursor, width)
+		} else {
+			line = renderFileTreeRow(files, row, !o.HideCursor && i == proj.Cursor, width)
+		}
 		if !active {
 			line = fileDimStyle.Render(line)
 		}
 		lines = append(lines, line)
 	}
 	return strings.Join(lines, "\n"), scrollOffset
+}
+
+// ProjectFileList builds a flat list with optional PR summary and notes rows.
+func ProjectFileList(files []model.FileSummary, opts FileListOpts) FileTreeProjection {
+	query := strings.ToLower(opts.PathFilter)
+	rows := make([]FileTreeRow, 0, len(files)+2)
+	if opts.ShowPRSummary && query == "" {
+		rows = append(rows, FileTreeRow{Kind: FileTreeRowPRSummary, Label: PRSummaryLabel, FileIndex: -1})
+	}
+	filtered := 0
+	for i, file := range files {
+		if !includeFile(file.Path, opts.Filter) || (query != "" && !strings.Contains(strings.ToLower(file.Path), query)) {
+			continue
+		}
+		filtered++
+		rows = append(rows, FileTreeRow{Kind: FileTreeRowFile, Path: file.Path, FileIndex: i, Last: true})
+	}
+	if opts.NoteCount > 0 {
+		rows = append(rows, FileTreeRow{Kind: FileTreeRowNotes, Label: fmt.Sprintf("Notes (%d)", opts.NoteCount), FileIndex: -1})
+	}
+	return projectionForRows(rows, filtered, len(files), opts.Cursor)
+}
+
+// FileListCursorForFile returns the row cursor for a file in a filtered flat list.
+func FileListCursorForFile(files []model.FileSummary, opts FileListOpts, fileIndex int) (int, bool) {
+	if fileIndex < 0 || fileIndex >= len(files) {
+		return 0, false
+	}
+	opts.Cursor = 0
+	proj := ProjectFileList(files, opts)
+	for i, row := range proj.Rows {
+		if row.Kind == FileTreeRowFile && row.FileIndex == fileIndex {
+			return i, true
+		}
+	}
+	return proj.Cursor, false
+}
+
+func projectionForRows(rows []FileTreeRow, filtered, total, cursor int) FileTreeProjection {
+	if len(rows) == 0 {
+		return FileTreeProjection{SelectedFile: -1, FilteredFiles: filtered, TotalFiles: total}
+	}
+	cursor = min(max(cursor, 0), len(rows)-1)
+	selectedFile := -1
+	if rows[cursor].Kind == FileTreeRowFile {
+		selectedFile = rows[cursor].FileIndex
+	}
+	return FileTreeProjection{Rows: rows, Cursor: cursor, SelectedFile: selectedFile, FilteredFiles: filtered, TotalFiles: total}
 }
 
 // ProjectFileTree builds visible directory and file rows from the flat file list.
@@ -333,6 +405,12 @@ func renderFileTreeRow(files []model.FileSummary, row FileTreeRow, selected bool
 		return renderFileTreeDirEntry(row, selected, width)
 	case FileTreeRowNotes:
 		return renderFileTreeNotesEntry(row, selected, width)
+	case FileTreeRowPRSummary:
+		label := padOrTruncateToWidth("  "+row.Label, width)
+		if selected {
+			return fileSelectedStyle.Render(label)
+		}
+		return label
 	default:
 		return renderFileTreeFileEntry(files[row.FileIndex], selected, width, row)
 	}
@@ -421,6 +499,35 @@ func renderFileTreeFileEntry(f model.FileSummary, selected bool, width int, row 
 		return renderTreeConnector(row, true) + fileSelectedStyle.Width(restWidth).Render(restLine)
 	}
 	return renderTreeConnector(row, false) + alignRight(textStyle.Render(paddedLabel), counts, restWidth)
+}
+
+func renderFlatFileEntry(f model.FileSummary, selected bool, width int) string {
+	path := f.Path
+	if f.OldPath != "" {
+		path = fmt.Sprintf("%s → %s", f.OldPath, f.Path)
+	}
+	icon := RenderIcon(f.Status, selected)
+	if selected {
+		icon = StatusIcon(f.Status)
+	}
+	counts := RenderCounts(f, selected)
+	if selected {
+		counts = FormatCounts(f)
+	}
+	countsWidth := lipgloss.Width(FormatCounts(f))
+	labelWidth := width - lipgloss.Width(icon) - 1 - countsWidth - 1
+	if labelWidth < 1 {
+		labelWidth = 1
+	}
+	if lipgloss.Width(path) > labelWidth {
+		path = truncatePath(path, labelWidth)
+	}
+	label := padRightCells(icon+" "+path, labelWidth+lipgloss.Width(icon)+1)
+	line := alignRight(label, counts, width)
+	if selected {
+		return fileSelectedStyle.Width(width).Render(padOrTruncateToWidth(line, width))
+	}
+	return line
 }
 
 func treeConnector(row FileTreeRow) string {

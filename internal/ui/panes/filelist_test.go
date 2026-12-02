@@ -149,3 +149,30 @@ func TestRenderFileList_StatusIcons(t *testing.T) {
 		t.Error("output should contain D for deleted")
 	}
 }
+
+func TestProjectFileListFiltersFullPathsAndKeepsFlatRows(t *testing.T) {
+	t.Parallel()
+
+	files := []model.FileSummary{
+		{Path: "internal/app.go", Status: model.StatusModified, Additions: 2, Deletions: 1},
+		{Path: "cmd/main.go", Status: model.StatusAdded, Additions: 4},
+	}
+	proj := ProjectFileList(files, FileListOpts{PathFilter: "APP.GO"})
+	if proj.FilteredFiles != 1 || len(proj.Rows) != 1 || proj.Rows[0].Path != "internal/app.go" || proj.SelectedFile != 0 {
+		t.Fatalf("filtered projection = %#v", proj)
+	}
+	if proj.Rows[0].Kind != FileTreeRowFile {
+		t.Fatalf("row kind = %v, want file row", proj.Rows[0].Kind)
+	}
+
+	output, _ := RenderFileList(files, 0, 0, 80, 10, true, FileListOpts{
+		Flat:       true,
+		PathFilter: "APP.GO",
+		Cursor:     0,
+		UseCursor:  true,
+	})
+	plain := ansi.Strip(output)
+	if len(strings.Split(plain, "\n")) != 1 || !strings.Contains(plain, "M internal/app.go") || !strings.Contains(plain, "+2 -1") {
+		t.Fatalf("flat output should show full path, status, and counts:\n%s", plain)
+	}
+}

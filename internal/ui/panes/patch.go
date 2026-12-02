@@ -1193,15 +1193,16 @@ func (vp *PatchViewport) renderDiffVisualRow(row visualRow, match SearchMatch) s
 	switch {
 	case row.line.hasIntraline && vp.syntaxHighlighted != nil && syntax.Highlightable(dl.Kind):
 		highlighted := vp.highlightIntralineBody(dl, row.line.diffIndex, match, row.line.changedSpans)
-		body = ansi.Cut(highlighted, row.segment.displayStart, row.segment.displayEnd)
-		bodyStyled = true
-		segmentMatch = NoSearchMatch()
-		changedSpans = nil
+		if highlighted != dl.Text {
+			body = ansi.Cut(highlighted, row.segment.displayStart, row.segment.displayEnd)
+			bodyStyled = true
+		}
 	case vp.syntaxHighlighted != nil && syntax.Highlightable(dl.Kind):
 		highlighted := vp.highlightBody(dl, row.line.diffIndex, match)
-		body = ansi.Cut(highlighted, row.segment.displayStart, row.segment.displayEnd)
-		bodyStyled = true
-		segmentMatch = NoSearchMatch()
+		if highlighted != dl.Text {
+			body = ansi.Cut(highlighted, row.segment.displayStart, row.segment.displayEnd)
+			bodyStyled = true
+		}
 	}
 
 	return renderDiffLineSegmentSpansHL(
@@ -1373,33 +1374,26 @@ func (vp *PatchViewport) renderSideBySideCell(cell *sideBySideCell, width int, s
 	switch {
 	case cell.line.hasIntraline && vp.syntaxHighlighted != nil && syntax.Highlightable(dl.Kind):
 		highlighted := vp.highlightIntralineBody(dl, cell.line.diffIndex, match, cell.line.changedSpans)
-		body = ansi.Cut(highlighted, cell.segment.displayStart, cell.segment.displayEnd)
-		bodyStyled = true
-		segmentMatch = NoSearchMatch()
-		changedSpans = nil
+		if highlighted != dl.Text {
+			body = ansi.Cut(highlighted, cell.segment.displayStart, cell.segment.displayEnd)
+			bodyStyled = true
+		}
 	case vp.syntaxHighlighted != nil && syntax.Highlightable(dl.Kind):
 		highlighted := vp.highlightBody(dl, cell.line.diffIndex, match)
-		body = ansi.Cut(highlighted, cell.segment.displayStart, cell.segment.displayEnd)
-		bodyStyled = true
-		segmentMatch = NoSearchMatch()
+		if highlighted != dl.Text {
+			body = ansi.Cut(highlighted, cell.segment.displayStart, cell.segment.displayEnd)
+			bodyStyled = true
+		}
 	}
 
-	gutter := ""
+	layers := buildDiffLineLayers(dl, false, vp.gutterDigits)
 	if vp.GutterVisible {
-		gutter = formatSideGutter(sideBySideLineNo(dl, side), vp.gutterDigits)
+		layers.gutter = formatSideGutter(sideBySideLineNo(dl, side), vp.gutterDigits)
 	}
-	prefix, style, fill := diffLineStyle(dl.Kind)
-	layers := diffLineLayers{
-		gutter:     gutter,
-		prefix:     prefix,
-		body:       body,
-		style:      style,
-		fill:       fill,
-		bodyStyled: bodyStyled,
-
-		changedSpans: changedSpans,
-		hasIntraline: cell.line.hasIntraline,
-	}
+	layers.body = body
+	layers.bodyStyled = bodyStyled
+	layers.changedSpans = changedSpans
+	layers.hasIntraline = cell.line.hasIntraline
 
 	rendered := emitDiffLine(layers, width, vp.SearchQuery, segmentMatch, vp.LineMode, vp.XOffset, cell.continuation)
 	return padOrTruncateToWidth(rendered, width)
@@ -1409,30 +1403,25 @@ func (vp *PatchViewport) highlightBody(dl model.DiffLine, diffIndex int, match S
 	if vp.syntaxHighlighted == nil || !syntax.Highlightable(dl.Kind) {
 		return dl.Text
 	}
-	background, hasBackground := diffLineBackground(dl.Kind)
+	_, background, _ := diffLineAppearance(dl.Kind)
 	if vp.SearchQuery != "" && match.validForBody(dl.Text) {
-		if hasBackground {
-			return vp.syntaxHighlighted.HighlightLineSpanBackground(diffIndex, dl.Text, match.Start, match.End, background)
-		}
-		return vp.syntaxHighlighted.HighlightLineSpan(diffIndex, dl.Text, match.Start, match.End)
+		return vp.syntaxHighlighted.HighlightLineSpanBackground(diffIndex, dl.Text, match.Start, match.End, background)
 	}
-	if hasBackground {
-		return vp.syntaxHighlighted.HighlightLineBackground(diffIndex, dl.Text, background)
-	}
-	return vp.syntaxHighlighted.HighlightLine(diffIndex, dl.Text)
+	return vp.syntaxHighlighted.HighlightLineBackground(diffIndex, dl.Text, background)
 }
 
 func (vp *PatchViewport) highlightIntralineBody(dl model.DiffLine, diffIndex int, match SearchMatch, spans []bodySpan) string {
 	if vp.syntaxHighlighted == nil || !syntax.Highlightable(dl.Kind) {
 		return dl.Text
 	}
-	background, _ := diffLineBackground(dl.Kind)
+	_, background, accent := diffLineAppearance(dl.Kind)
 	return vp.syntaxHighlighted.HighlightLineSpansBackground(
 		diffIndex,
 		dl.Text,
 		syntaxSpans(spans),
 		syntaxMatch(match),
 		background,
+		accent,
 	)
 }
 
@@ -1456,7 +1445,7 @@ type diffLineLayers struct {
 	prefix string
 	body   string
 	style  lipgloss.Style
-	fill   bool
+	accent lipgloss.Color
 
 	bodyStyled bool
 
@@ -1465,12 +1454,16 @@ type diffLineLayers struct {
 }
 
 func buildDiffLineLayers(dl model.DiffLine, gutterVisible bool, gutterDigits int) diffLineLayers {
-	prefix, style, fill := diffLineStyle(dl.Kind)
+	prefix, background, accent := diffLineAppearance(dl.Kind)
+	style := contextStyle
+	if background != "" {
+		style = changedLineStyle.Background(background)
+	}
 	layers := diffLineLayers{
 		prefix: prefix,
 		body:   dl.Text,
 		style:  style,
-		fill:   fill,
+		accent: accent,
 	}
 	if gutterVisible {
 		layers.gutter = formatGutter(dl.OldNo, dl.NewNo, gutterDigits)
@@ -1534,45 +1527,26 @@ func emitDiffLine(layers diffLineLayers, width int, query string, match SearchMa
 				}
 				visibleBody = ansi.Truncate(visibleBody, bodyWidth, "")
 			}
-			bodyPadding = diffLinePadding(visibleBody, bodyWidth, layers.fill)
+			bodyPadding = diffLinePadding(visibleBody, bodyWidth, layers.accent != "")
 		}
 	}
 
-	body := layers.prefix + visibleBody + bodyPadding
-	if layers.hasIntraline && !layers.bodyStyled {
-		body = renderIntralineBody(layers.prefix, visibleBody, bodyPadding, visibleSpans, visibleMatch, layers.style, continuation)
-	} else if layers.bodyStyled {
-		body = layers.style.Render(layers.prefix) + visibleBody
-		if bodyPadding != "" {
-			body += layers.style.Render(bodyPadding)
-		}
+	prefixStyle := layers.style
+	if layers.accent != "" && !continuation {
+		prefixStyle = prefixStyle.Foreground(theme.DiffLineText).Background(layers.accent)
 	}
-
-	if layers.gutter != "" {
-		if layers.hasIntraline && !layers.bodyStyled {
-			return layers.gutter + body
-		}
-		if !layers.bodyStyled && query != "" && match.validForBody(layers.body) {
-			return layers.gutter + highlightSpan(body, bodySpanToVisibleContentSpan(match, layers.prefix, xOffset, visibleBody), layers.style)
-		}
-		if layers.bodyStyled {
-			return layers.gutter + body
-		}
-		return layers.gutter + layers.style.Render(body)
+	var body string
+	switch {
+	case layers.bodyStyled:
+		body = visibleBody
+	case layers.hasIntraline:
+		body = renderBodySpans(visibleBody, visibleSpans, visibleMatch, layers.style, layers.accent)
+	case query != "" && match.validForBody(layers.body):
+		body = highlightSpan(visibleBody, bodySpanToVisibleContentSpan(match, "", xOffset, visibleBody), layers.style)
+	default:
+		body = layers.style.Render(visibleBody)
 	}
-
-	if layers.hasIntraline && !layers.bodyStyled {
-		return body
-	}
-
-	if !layers.bodyStyled && query != "" && match.validForBody(layers.body) {
-		return highlightSpan(body, bodySpanToVisibleContentSpan(match, layers.prefix, xOffset, visibleBody), layers.style)
-	}
-
-	if layers.bodyStyled {
-		return body
-	}
-	return layers.style.Render(body)
+	return layers.gutter + prefixStyle.Render(layers.prefix) + body + layers.style.Render(bodyPadding)
 }
 
 func bodySegmentForDisplayRange(body string, displayStart, width int) bodySegment {
@@ -1624,22 +1598,10 @@ func bodyByteAtDisplayColumn(body string, column int) (idx int, displayCol int, 
 	return len(body), displayCol, true
 }
 
-func renderIntralineBody(prefix, body, padding string, spans []bodySpan, match SearchMatch, style lipgloss.Style, continuation bool) string {
-	var b strings.Builder
-	if continuation {
-		b.WriteString(prefix)
-	} else {
-		b.WriteString(style.Render(prefix))
-	}
-	b.WriteString(renderBodySpans(body, spans, match, style))
-	b.WriteString(padding)
-	return b.String()
-}
-
-func renderBodySpans(body string, spans []bodySpan, match SearchMatch, style lipgloss.Style) string {
+func renderBodySpans(body string, spans []bodySpan, match SearchMatch, style lipgloss.Style, accent lipgloss.Color) string {
 	hasMatch := match.validForBody(body)
 	if len(spans) == 0 && !hasMatch {
-		return body
+		return style.Render(body)
 	}
 
 	boundaries := bodyStyleBoundaries(body, spans, match, hasMatch)
@@ -1652,16 +1614,14 @@ func renderBodySpans(body string, spans []bodySpan, match SearchMatch, style lip
 		segment := body[start:end]
 		changed := spansOverlap(spans, start, end)
 		matched := hasMatch && start < match.End && end > match.Start
-		switch {
-		case changed && matched:
-			b.WriteString(style.Reverse(true).Render(segment))
-		case changed:
-			b.WriteString(style.Render(segment))
-		case matched:
-			b.WriteString(lipgloss.NewStyle().Reverse(true).Render(segment))
-		default:
-			b.WriteString(segment)
+		segmentStyle := style
+		if changed {
+			segmentStyle = segmentStyle.Foreground(theme.DiffLineText).Background(accent)
 		}
+		if matched {
+			segmentStyle = segmentStyle.Reverse(true)
+		}
+		b.WriteString(segmentStyle.Render(segment))
 	}
 	return b.String()
 }
@@ -1755,27 +1715,15 @@ func highlightSpan(line string, span SearchMatch, baseStyle lipgloss.Style) stri
 	return baseStyle.Render(line[:span.Start]) + hlStyle.Render(line[span.Start:span.End]) + baseStyle.Render(line[span.End:])
 }
 
-func diffLineStyle(kind model.LineKind) (string, lipgloss.Style, bool) {
+func diffLineAppearance(kind model.LineKind) (prefix string, background, accent lipgloss.Color) {
+	added, deleted := theme.DiffTints(lipgloss.ColorProfile())
 	switch kind {
 	case model.LineAdded:
-		return "+", addedStyle, true
+		return "+", added.Row, added.Mark
 	case model.LineDeleted:
-		return "-", deletedStyle, true
-	case model.LineContext:
-		return " ", contextStyle, false
+		return "-", deleted.Row, deleted.Mark
 	default:
-		return " ", contextStyle, false
-	}
-}
-
-func diffLineBackground(kind model.LineKind) (lipgloss.Color, bool) {
-	switch kind {
-	case model.LineAdded:
-		return theme.DiffAddedBg, true
-	case model.LineDeleted:
-		return theme.DiffDeletedBg, true
-	default:
-		return "", false
+		return " ", "", ""
 	}
 }
 
@@ -1835,8 +1783,6 @@ func formatSideGutter(no *int, digits int) string {
 	return gutterStyle.Render(lineNo) + gutterStyle.Render(" │") + " "
 }
 
-// renderHunkSeparator renders a hunk header as a horizontal rule with the @@ text embedded.
-// Example: ─── @@ -10,3 +11,4 @@ func main() ───────
 func renderFileSeparator(path string, width int) string {
 	label := " File: " + path + " "
 	if width > 0 {
@@ -1846,25 +1792,11 @@ func renderFileSeparator(path string, width int) string {
 }
 
 func renderHunkSeparator(header string, width int) string {
-	prefix := "── "
-	middle := header
-	suffix := " "
-
-	core := prefix + middle + suffix
-	coreW := lipgloss.Width(core)
-
-	if width > 0 && coreW >= width {
-		return hunkHeaderStyle.Render(truncateToWidth(core, width))
-	}
-
-	// Fill remaining width with ─.
-	remaining := 0
+	label := " " + header
 	if width > 0 {
-		remaining = width - coreW
+		label = padOrTruncateToWidth(label, width)
 	}
-	line := core + strings.Repeat("─", remaining)
-
-	return hunkHeaderStyle.Render(line)
+	return hunkHeaderStyle.Render(label)
 }
 
 // ScrollIndicatorPos returns the scroll position as a ratio (0.0–1.0) for
@@ -2157,18 +2089,12 @@ var (
 			Bold(true)
 
 	hunkHeaderStyle = lipgloss.NewStyle().
-			Foreground(theme.HunkHeader).
+			Foreground(theme.DiffLineText).
+			Background(theme.SelectedBg).
 			Bold(true)
 
-	addedStyle = lipgloss.NewStyle().
-			Foreground(theme.DiffLineText).
-			Background(theme.DiffAddedBg)
-
-	deletedStyle = lipgloss.NewStyle().
-			Foreground(theme.DiffLineText).
-			Background(theme.DiffDeletedBg)
-
-	contextStyle = lipgloss.NewStyle()
+	changedLineStyle = lipgloss.NewStyle().Foreground(theme.DiffLineText)
+	contextStyle     = lipgloss.NewStyle()
 
 	noNewlineStyle = lipgloss.NewStyle().
 			Foreground(theme.Muted).

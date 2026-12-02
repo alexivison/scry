@@ -416,6 +416,24 @@ func TestNewModelDefaultsPatchDiffModeUnified(t *testing.T) {
 	}
 }
 
+func TestLocalReviewLoadsSelectedPatchOnLaunch(t *testing.T) {
+	t.Parallel()
+
+	state := sampleState()
+	state.Layout = model.LayoutSplit
+	loader := &mockPatchLoader{patches: map[string]model.FilePatch{"main.go": samplePatch()}}
+	m := NewModel(state, WithPatchLoader(loader))
+	updated, cmd := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m = deepDrain(t, updated.(Model), cmd)
+
+	if m.patchViewport == nil || m.patchViewport.Patch.Summary.Path != "main.go" {
+		t.Fatalf("initial selected patch was not loaded: %#v", m.patchViewport)
+	}
+	if m.patchViewport.DiffMode != model.PatchDiffModeUnified {
+		t.Fatalf("initial DiffMode = %v, want unified", m.patchViewport.DiffMode)
+	}
+}
+
 func TestPatchDiffModeToggleKey(t *testing.T) {
 	t.Parallel()
 

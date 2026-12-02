@@ -25,6 +25,9 @@ func (m Model) renderErrorBar(msg string) string {
 }
 
 func (m Model) viewStatusBar() string {
+	if m.filterEditing {
+		return m.viewFilePathFilter()
+	}
 	// Full-width error/status messages take priority over segmented bar.
 	if m.State.FocusPane == model.PaneDashboard {
 		ds := m.State.DashboardState
@@ -82,6 +85,13 @@ func (m Model) viewStatusBar() string {
 	// Segment 2: Mode badges (non-dashboard).
 	if m.State.FocusPane != model.PaneDashboard {
 		segments = append(segments, m.modeBadges())
+	}
+	if m.prSummarySelected() {
+		if m.State.FocusPane == model.PanePatch {
+			segments = append(segments, "j/k scroll · Esc")
+		} else {
+			segments = append(segments, "j/k files · Enter read")
+		}
 	}
 
 	left := " " + strings.Join(segments, sep) + " "

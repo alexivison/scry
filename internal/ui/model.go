@@ -39,8 +39,10 @@ type MetadataLoader interface {
 	ListFiles(ctx context.Context, cmp model.ResolvedCompare) ([]model.FileSummary, error)
 }
 
-// PullRequestLoader returns file metadata and a patch loader for the same diff response.
-type PullRequestLoader func(context.Context) (PatchLoader, []model.FileSummary, error)
+// PullRequestLoader returns file metadata, an optional PR description update,
+// and a patch loader for the same GitHub snapshot. A nil description means the
+// supplementary body lookup failed and the current description should be kept.
+type PullRequestLoader func(context.Context) (PatchLoader, []model.FileSummary, *string, error)
 
 // CompareReResolver re-resolves the compare specification against current refs.
 type CompareReResolver interface {
@@ -71,6 +73,8 @@ type Model struct {
 	metadataLoader  MetadataLoader
 	loadPullRequest PullRequestLoader
 	pullRequest     string
+	pullRequestBody string
+	summaryScroll   int
 	compareResolver CompareReResolver
 	compareRequest  model.CompareRequest
 	patchViewport   *panes.PatchViewport
@@ -85,13 +89,18 @@ type Model struct {
 	tooSmall        bool // terminal below minimum dimensions
 	sizeErr         string
 
-	pendingKey     rune          // buffered prefix key for multi-key sequences (]/[/g)
-	pendingKeySeq  int           // monotonic counter to detect stale timeout cancellations
-	searchInput    string        // text being typed in search mode
-	searchIndex    *search.Index // built when patch is loaded
-	searchNotFound string        // "Pattern not found: <query>" message
-	refreshErr     string        // shown in status bar when metadata reload fails
-	fileListScroll int           // scroll offset for file list in split mode
+	pendingKey            rune          // buffered prefix key for multi-key sequences (]/[/g)
+	pendingKeySeq         int           // monotonic counter to detect stale timeout cancellations
+	searchInput           string        // text being typed in search mode
+	searchIndex           *search.Index // built when patch is loaded
+	searchNotFound        string        // "Pattern not found: <query>" message
+	refreshErr            string        // shown in status bar when metadata reload fails
+	fileListScroll        int           // scroll offset for file list in split mode
+	filePathFilter        string        // case-insensitive substring filter for changed file paths
+	filterEditing         bool
+	filterBefore          string
+	filterSelectionBefore int
+	filterCursorBefore    int
 
 	// Scroll preservation state: saved before refresh, restored if content unchanged.
 	savedFilePath     string // path of the file whose scroll was saved
@@ -150,6 +159,9 @@ func NewModel(state model.AppState, opts ...ModelOption) Model {
 	for _, opt := range opts {
 		opt(&m)
 	}
+	if m.hasPullRequestDescription() {
+		m.setFileTreeCursor(0)
+	}
 	if m.syntaxCache == nil {
 		m.syntaxCache = syntax.NewCache(m.colorProfile)
 	}
@@ -174,6 +186,11 @@ func WithPullRequest(label string, load PullRequestLoader) ModelOption {
 		m.pullRequest = label
 		m.loadPullRequest = load
 	}
+}
+
+// WithPullRequestDescription sets the body shown in the PR summary.
+func WithPullRequestDescription(body string) ModelOption {
+	return func(m *Model) { m.pullRequestBody = body }
 }
 
 // WithCompareResolver sets the resolver used to re-resolve compare refs on refresh.
@@ -219,6 +236,7 @@ type PatchLoadedMsg struct {
 type MetadataLoadedMsg struct {
 	Compare     *model.ResolvedCompare // non-nil when compare was re-resolved
 	Files       []model.FileSummary
+	Description *string
 	Gen         int
 	Err         error
 	patchLoader PatchLoader // new snapshot for a pull request refresh
@@ -316,7 +334,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			}
 		}
-		if m.pullRequest != "" && firstUsableSize && !m.tooSmall && len(m.State.Patches) == 0 {
+		if firstUsableSize && !m.tooSmall && m.prSummarySelected() &&
+			(m.State.Layout != model.LayoutSplit || m.widthTierNow() < terminal.WidthCompactSplit) {
+			m.State.FocusPane = model.PanePatch
+		}
+		if firstUsableSize && !m.tooSmall && len(m.State.Patches) == 0 &&
+			m.State.FocusPane != model.PaneDashboard && m.State.FocusPane != model.PaneCommit && m.State.SelectedFile >= 0 {
 			return m.loadSelectedPatch()
 		}
 		return m, nil
@@ -380,6 +403,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.noteState.confirmDelete {
 			return m.updateNoteDeleteConfirm(msg)
 		}
+		if m.filterEditing {
+			return m.updateFilePathFilter(msg)
+		}
 		// Discard confirmation modal consumes y/n/Esc before any other handler.
 		if m.State.ConfirmDiscard {
 			return m.updateDiscardConfirm(msg)
@@ -430,6 +456,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.State.FocusPane != model.PaneDashboard {
 			m.togglePatchDiffMode()
 			return m, nil
+		}
+		if msg.String() == "f" && !m.showHelp &&
+			m.State.FocusPane != model.PaneSearch &&
+			m.State.FocusPane != model.PaneCommit &&
+			m.State.FocusPane != model.PaneDashboard {
+			return m.startFilePathFilter()
 		}
 		if msg.String() == "o" && m.pullRequest == "" && !m.showHelp &&
 			m.State.FocusPane != model.PaneSearch &&
@@ -552,9 +584,9 @@ func (m Model) updateFiles(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+b":
 		return m.fileListPageUp()
 	case "h", "left":
-		return m.collapseFileTreeRow()
+		return m, nil
 	case "l", "right":
-		return m.expandFileTreeRow()
+		return m.activateFileTreeRow()
 	case "enter":
 		return m.activateFileTreeRow()
 	case "t":
@@ -630,18 +662,33 @@ func reconcileFileTreeToSelection(state *model.AppState) {
 	if state.SelectedFile >= len(state.Files) {
 		state.SelectedFile = len(state.Files) - 1
 	}
+	opts := panes.FileListOpts{Filter: state.FileFilter, Cursor: state.FileTreeCursor}
 	if state.SelectedFile >= 0 {
-		if cursor, ok := panes.FileTreeCursorForFile(state.Files, state.FileFilter, state.FileTreeCollapsed, state.SelectedFile); ok {
-			state.FileTreeCursor = cursor
-		}
+		opts.Cursor, _ = panes.FileListCursorForFile(state.Files, opts, state.SelectedFile)
 	}
-	proj := panes.ProjectFileTree(state.Files, state.FileFilter, state.FileTreeCollapsed, state.FileTreeCursor, 0)
+	proj := panes.ProjectFileList(state.Files, opts)
 	state.FileTreeCursor = proj.Cursor
 	state.SelectedFile = proj.SelectedFile
 }
 
+func (m *Model) reconcileFileListToSelection() {
+	if len(m.State.Files) == 0 {
+		m.State.SelectedFile = -1
+		m.State.FileTreeCursor = 0
+		return
+	}
+	if cursor, ok := panes.FileListCursorForFile(m.State.Files, m.fileListOpts(), m.State.SelectedFile); ok {
+		m.State.FileTreeCursor = cursor
+	} else if m.State.SelectedFile >= 0 {
+		m.State.FileTreeCursor = 0
+	}
+	proj := m.fileTreeProjection()
+	m.State.FileTreeCursor = proj.Cursor
+	m.State.SelectedFile = proj.SelectedFile
+}
+
 func (m Model) fileTreeProjection() panes.FileTreeProjection {
-	return panes.ProjectFileTree(m.State.Files, m.State.FileFilter, m.State.FileTreeCollapsed, m.State.FileTreeCursor, m.inactiveNoteCount())
+	return panes.ProjectFileList(m.State.Files, m.fileListOpts())
 }
 
 func (m Model) fileTreeRows() []panes.FileTreeRow {
@@ -707,7 +754,8 @@ func (m Model) folderFiles(folder string) []model.FileSummary {
 }
 
 func (m *Model) setFileTreeCursor(cursor int) {
-	proj := panes.ProjectFileTree(m.State.Files, m.State.FileFilter, m.State.FileTreeCollapsed, cursor, m.inactiveNoteCount())
+	m.State.FileTreeCursor = cursor
+	proj := m.fileTreeProjection()
 	m.State.FileTreeCursor = proj.Cursor
 	m.State.SelectedFile = proj.SelectedFile
 	if len(proj.Rows) > 0 && proj.Rows[proj.Cursor].Kind == panes.FileTreeRowNotes {
@@ -715,6 +763,8 @@ func (m *Model) setFileTreeCursor(cursor int) {
 	}
 	if proj.SelectedFile < 0 {
 		m.clearPatchView()
+	} else {
+		m.summaryScroll = 0
 	}
 }
 
@@ -725,16 +775,15 @@ func (m *Model) syncFileTreeCursorFromSelectedFile() {
 	if row, ok := m.currentFileTreeRow(); ok && row.Kind == panes.FileTreeRowFile && row.FileIndex == m.State.SelectedFile {
 		return
 	}
-	if cursor, ok := panes.FileTreeCursorForFile(m.State.Files, m.State.FileFilter, m.State.FileTreeCollapsed, m.State.SelectedFile); ok {
+	if cursor, ok := panes.FileListCursorForFile(m.State.Files, m.fileListOpts(), m.State.SelectedFile); ok {
 		m.State.FileTreeCursor = cursor
 	}
 }
 
 func (m *Model) setFileTreeCursorByPath(path string, fallback int) {
-	proj := panes.ProjectFileTree(m.State.Files, m.State.FileFilter, m.State.FileTreeCollapsed, fallback, m.inactiveNoteCount())
-	cursor := proj.Cursor
+	cursor := fallback
 	if path != "" {
-		for i, row := range proj.Rows {
+		for i, row := range m.fileTreeRows() {
 			if row.Path == path {
 				cursor = i
 				break
@@ -772,14 +821,10 @@ func (m Model) moveFileTreeCursor(delta int) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) activateFileTreeRow() (tea.Model, tea.Cmd) {
-	row, ok := m.currentFileTreeRow()
-	if !ok {
+	if _, ok := m.currentFileTreeRow(); !ok {
 		return m, nil
 	}
 	m.State.FocusPane = model.PanePatch
-	if row.Kind == panes.FileTreeRowNotes {
-		return m, nil
-	}
 	return m.selectFile()
 }
 
@@ -887,17 +932,46 @@ func (m Model) fileListPageUp() (tea.Model, tea.Cmd) {
 
 // jumpChangedFile navigates to the next (forward=true) or previous hot/warm file.
 func (m Model) jumpChangedFile(forward bool) (tea.Model, tea.Cmd) {
-	var idx int
-	var ok bool
-	if forward {
-		idx, ok = review.NextChangedFile(m.State.Files, m.State.FileChangeGen, m.State.CacheGeneration, m.State.SelectedFile)
-	} else {
-		idx, ok = review.PrevChangedFile(m.State.Files, m.State.FileChangeGen, m.State.CacheGeneration, m.State.SelectedFile)
+	visibleFiles := make([]int, 0, len(m.State.Files))
+	currentPosition := -1
+	for _, row := range m.fileTreeProjection().Rows {
+		if row.Kind != panes.FileTreeRowFile || row.FileIndex < 0 || row.FileIndex >= len(m.State.Files) {
+			continue
+		}
+		if row.FileIndex == m.State.SelectedFile {
+			currentPosition = len(visibleFiles)
+		}
+		visibleFiles = append(visibleFiles, row.FileIndex)
 	}
-	if !ok {
+	if len(visibleFiles) == 0 {
 		return m, nil
 	}
-	cursor, ok := panes.FileTreeCursorForFile(m.State.Files, m.State.FileFilter, m.State.FileTreeCollapsed, idx)
+
+	target := -1
+	for step := 1; step <= len(visibleFiles); step++ {
+		position := 0
+		if currentPosition < 0 {
+			if forward {
+				position = step - 1
+			} else {
+				position = len(visibleFiles) - step
+			}
+		} else if forward {
+			position = (currentPosition + step) % len(visibleFiles)
+		} else {
+			position = (currentPosition - step + len(visibleFiles)) % len(visibleFiles)
+		}
+		idx := visibleFiles[position]
+		changeGen, changed := m.State.FileChangeGen[m.State.Files[idx].Path]
+		if changed && review.ComputeFreshness(changeGen, m.State.CacheGeneration) >= review.FreshnessWarm {
+			target = idx
+			break
+		}
+	}
+	if target < 0 {
+		return m, nil
+	}
+	cursor, ok := panes.FileListCursorForFile(m.State.Files, m.fileListOpts(), target)
 	if !ok {
 		return m, nil
 	}
@@ -1182,8 +1256,8 @@ func (m Model) startRefresh() (tea.Model, tea.Cmd) {
 		m.refreshErr = ""
 		gen := m.State.CacheGeneration
 		return m, tea.Batch(func() tea.Msg {
-			patches, files, err := load(context.Background())
-			return MetadataLoadedMsg{Files: files, Gen: gen, Err: err, patchLoader: patches}
+			patches, files, description, err := load(context.Background())
+			return MetadataLoadedMsg{Files: files, Description: description, Gen: gen, Err: err, patchLoader: patches}
 		}, m.spinner.Tick)
 	}
 
@@ -1281,6 +1355,11 @@ func (m Model) handleMetadataLoaded(msg MetadataLoadedMsg) (tea.Model, tea.Cmd) 
 		return m, nil
 	}
 	m.refreshErr = ""
+	wasViewingSummary := m.prSummarySelected()
+	if msg.Description != nil && m.pullRequestBody != *msg.Description {
+		m.pullRequestBody = *msg.Description
+		m.summaryScroll = 0
+	}
 
 	// Apply re-resolved compare if present.
 	if msg.Compare != nil {
@@ -1331,8 +1410,12 @@ func (m Model) handleMetadataLoaded(msg MetadataLoadedMsg) (tea.Model, tea.Cmd) 
 		delete(m.State.Patches, selectedPath)
 	}
 	m.State.Files = msg.Files
-	review.ReconcileSelection(&m.State, selectedPath)
-	reconcileFileTreeToSelection(&m.State)
+	if wasViewingSummary && m.hasPullRequestDescription() {
+		m.setFileTreeCursor(0)
+	} else {
+		review.ReconcileSelection(&m.State, selectedPath)
+		m.reconcileFileListToSelection()
+	}
 	m.positionSelectedNote()
 	review.CompleteRefresh(&m.State)
 
@@ -1462,6 +1545,7 @@ func (m Model) buildFallback(summary model.FileSummary, err error) string {
 func (m Model) updatePatch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	row, _ := m.currentFileTreeRow()
 	notesView := row.Kind == panes.FileTreeRowNotes
+	summaryView := row.Kind == panes.FileTreeRowPRSummary
 	if notesView {
 		switch msg.String() {
 		case "h", "esc", "n", "p", "N", "enter", "/":
@@ -1479,7 +1563,9 @@ func (m Model) updatePatch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.pendingKey = 0
 		switch {
 		case pending == 'g' && msg.String() == "g":
-			if notesView {
+			if summaryView {
+				m.summaryScroll = 0
+			} else if notesView {
 				m.noteState.selectedID = ""
 				m.noteState.listScroll = 0
 			} else if m.patchViewport != nil {
@@ -1492,6 +1578,9 @@ func (m Model) updatePatch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Fall through to normal handling.
 	}
 
+	if summaryView && m.scrollPRSummary(msg.String()) {
+		return m, nil
+	}
 	switch msg.String() {
 	case "]", "[":
 		if len(msg.Runes) > 0 {
@@ -1532,7 +1621,7 @@ func (m Model) updatePatch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "G":
 		if notesView {
 			m.noteState.selectedID = ""
-			width, height := m.inactiveNoteListSize()
+			width, height := m.patchPaneSize()
 			m.noteState.listScroll = panes.NoteListMaxOffset(m.inactiveNotes(), "", width, height)
 		} else if m.patchViewport != nil {
 			m.patchViewport.ScrollToBottom()
@@ -1578,6 +1667,9 @@ func (m Model) updatePatch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		m.executeSearch(search.SearchNext)
 	case "/":
+		if summaryView {
+			return m, nil
+		}
 		m.State.FocusPane = model.PaneSearch
 		m.searchInput = ""
 		m.searchNotFound = ""
@@ -1596,7 +1688,7 @@ func (m Model) updatePatch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) scrollInactiveNotes(delta int) {
 	items := m.inactiveNotes()
-	width, height := m.inactiveNoteListSize()
+	width, height := m.patchPaneSize()
 	base, selected := panes.NoteListOffset(items, m.noteState.selectedID, width)
 	offset := m.noteState.listScroll
 	if selected {
@@ -1617,7 +1709,7 @@ func (m *Model) scrollInactiveNotes(delta int) {
 	}
 }
 
-func (m Model) inactiveNoteListSize() (int, int) {
+func (m Model) patchPaneSize() (int, int) {
 	outerWidth := m.width
 	if m.State.Layout == model.LayoutSplit && m.widthTierNow() >= terminal.WidthCompactSplit {
 		availableWidth := m.width - 1
@@ -1760,7 +1852,9 @@ func (m Model) View() string {
 	}
 
 	b.WriteString("\n")
-	if m.State.FocusPane == model.PaneSearch {
+	if m.filterEditing {
+		b.WriteString(m.viewFilePathFilter())
+	} else if m.State.FocusPane == model.PaneSearch {
 		b.WriteString(m.viewSearchInput())
 	} else {
 		b.WriteString(m.viewStatusBar())
@@ -1804,6 +1898,9 @@ func (m Model) viewPatch() string {
 // renderPatch renders the patch pane content at the given dimensions.
 // outerWidth is the pane's outer width (including borders) for gutter decisions.
 func (m Model) renderPatch(width, height, outerWidth int) string {
+	if m.prSummarySelected() {
+		return m.renderPRSummary(width, height)
+	}
 	if row, ok := m.currentFileTreeRow(); ok && row.Kind == panes.FileTreeRowNotes {
 		if m.noteState.composer != nil {
 			m.noteState.composer.input.SetWidth(max(width-4, 1))
@@ -1949,9 +2046,8 @@ func (m Model) viewHelp() string {
 
 	help := []string{
 		"Navigation",
-		"  j/k       source cursor / navigate",
-		"  l         expand folder / select file",
-		"  Enter     focus selected diff",
+		"  j/k       move through changed files",
+		"  l/Enter   open selected diff",
 	}
 	if m.State.WorktreeMode {
 		help = append(help, "  Esc       back to dashboard")
@@ -1966,7 +2062,8 @@ func (m Model) viewHelp() string {
 	help = append(help,
 		"  gg/G      jump to top/bottom",
 		"  ctrl+d/u · ctrl+f/b page navigation",
-		"  t         cycle file filter",
+		"  t         cycle test-file filter",
+		"  f         filter files by path",
 		"  s         unified/side-by-side diff",
 		"  L         toggle line numbers",
 		"  ]c/[c     next/prev changed file",
@@ -2084,26 +2181,31 @@ func (m Model) showFooter() bool {
 	return ht >= terminal.HeightFooterVisible
 }
 
-// fileListOpts returns the FileListOpts for tree rendering.
+// fileListOpts returns the flat changed-file list options for review screens.
 func (m Model) fileListOpts() panes.FileListOpts {
 	return panes.FileListOpts{
-		GroupByDirectory: m.State.GroupByDirectory,
-		Filter:           m.State.FileFilter,
-		Collapsed:        m.State.FileTreeCollapsed,
-		Cursor:           m.State.FileTreeCursor,
-		UseCursor:        true,
-		NoteCount:        m.inactiveNoteCount(),
+		Flat:          true,
+		Filter:        m.State.FileFilter,
+		PathFilter:    m.filePathFilter,
+		Cursor:        m.State.FileTreeCursor,
+		UseCursor:     true,
+		NoteCount:     m.inactiveNoteCount(),
+		ShowPRSummary: m.hasPullRequestDescription(),
 	}
 }
 
 func (m Model) fileListFooter() string {
-	counts := aggregateFileCounts(m.State.Files, m.State.FileFilter)
+	counts := aggregateFileCounts(m.State.Files, m.State.FileFilter, m.filePathFilter)
 	return panes.RenderCounts(counts, false)
 }
 
 func (m Model) fileListTitle() string {
 	proj := m.fileTreeProjection()
-	return fmt.Sprintf("Files %d/%d (%s)", proj.FilteredFiles, proj.TotalFiles, fileFilterHeaderLabel(m.State.FileFilter))
+	title := fmt.Sprintf("Files %d/%d (%s) · f filter", proj.FilteredFiles, proj.TotalFiles, fileFilterHeaderLabel(m.State.FileFilter))
+	if m.filePathFilter != "" {
+		title = fmt.Sprintf("Files %d/%d (%s) · path: %s · f edit", proj.FilteredFiles, proj.TotalFiles, fileFilterHeaderLabel(m.State.FileFilter), m.filePathFilter)
+	}
+	return title
 }
 
 func fileFilterHeaderLabel(filter model.FileFilter) string {
@@ -2113,8 +2215,12 @@ func fileFilterHeaderLabel(filter model.FileFilter) string {
 	return filter.Label()
 }
 
-func aggregateFileCounts(files []model.FileSummary, filter model.FileFilter) model.FileSummary {
-	proj := panes.ProjectFileTree(files, filter, nil, 0, 0)
+func aggregateFileCounts(files []model.FileSummary, filter model.FileFilter, pathFilters ...string) model.FileSummary {
+	pathFilter := ""
+	if len(pathFilters) > 0 {
+		pathFilter = pathFilters[0]
+	}
+	proj := panes.ProjectFileList(files, panes.FileListOpts{Filter: filter, PathFilter: pathFilter})
 	var counts model.FileSummary
 	for _, row := range proj.Rows {
 		if row.Kind != panes.FileTreeRowFile {
@@ -2147,6 +2253,9 @@ func (m Model) patchScrollLine(innerHeight int) int {
 
 // patchTitle returns the title for the patch pane (current filename).
 func (m Model) patchTitle() string {
+	if m.prSummarySelected() {
+		return panes.PRSummaryLabel
+	}
 	if row, ok := m.currentFileTreeRow(); ok && row.Kind == panes.FileTreeRowNotes {
 		return "Notes"
 	}

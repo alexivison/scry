@@ -151,7 +151,7 @@ func (m *Model) restoreNoteMutationView() bool {
 			m.setFileTreeCursor(m.State.FileTreeCursor)
 			return true
 		}
-		width, height := m.inactiveNoteListSize()
+		width, height := m.patchPaneSize()
 		base, _ := panes.NoteListOffset(m.inactiveNotes(), m.noteState.selectedID, width)
 		listOffset := min(max(view.listOffset, 0), panes.NoteListMaxOffset(m.inactiveNotes(), m.noteState.selectedID, width, height))
 		m.noteState.listScroll = max(listOffset-base, 0)
